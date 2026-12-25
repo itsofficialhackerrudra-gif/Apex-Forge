@@ -13,15 +13,10 @@ on:
         required: false
         default: false
         type: boolean
-      as_requested:
-        description: "Test originally requested model IDs instead of active config"
-        required: false
-        default: false
-        type: boolean
       delay_seconds:
         description: "Delay between requests in seconds (prevents burst 429)"
         required: false
-        default: "1.5"
+        default: "2.0"
         type: string
 
 permissions:
@@ -56,18 +51,14 @@ jobs:
           KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_KEY || secrets.KAGGLE_API_TOKEN || secrets.KAGGLE_KEY }}
           INPUT_ONLY: ${{ inputs.only }}
           INPUT_VISION: ${{ inputs.check_vision }}
-          INPUT_AS_REQUESTED: ${{ inputs.as_requested }}
           INPUT_DELAY: ${{ inputs.delay_seconds }}
         run: |
-          ARGS=(--json-out report.json --delay "${INPUT_DELAY:-1.5}")
+          ARGS=(--json-out report.json --delay "${INPUT_DELAY:-2.0}")
           if [ -n "$INPUT_ONLY" ]; then
             ARGS+=(--only "$INPUT_ONLY")
           fi
           if [ "$INPUT_VISION" = "true" ]; then
             ARGS+=(--vision)
-          fi
-          if [ "$INPUT_AS_REQUESTED" = "true" ]; then
-            ARGS+=(--as-requested)
           fi
           python scripts/verify_all_15_apis.py "${ARGS[@]}"
 

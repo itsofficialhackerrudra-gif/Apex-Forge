@@ -215,7 +215,7 @@
       "role": "Diagnoses repeated pipeline failures",
       "provider": "openrouter",
       "kind": "openai_chat",
-      "model": "nvidia/nemotron-3-ultra-550b-a55b:free",
+      "model": "nvidia/nemotron-3.5-super-vl:free",
       "requested_model": "nvidia/nemotron-3-ultra-550b-a55b:free",
       "endpoint": "https://openrouter.ai/api/v1/chat/completions",
       "limits": {"rpm": 20, "rpd_shared": 50},

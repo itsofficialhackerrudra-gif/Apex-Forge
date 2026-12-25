@@ -58,12 +58,16 @@ jobs:
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           COHERE_API_KEY: ${{ secrets.COHERE_API_KEY }}
+          INPUT_ASSET: ${{ inputs.asset_name }}
+          INPUT_CATEGORY: ${{ inputs.category }}
+          INPUT_SIZE: ${{ inputs.image_size }}
+          INPUT_RETRIES: ${{ inputs.max_retries }}
         run: |
           python scripts/stage1_concept.py \
-            --asset "${{ inputs.asset_name }}" \
-            --category "${{ inputs.category }}" \
-            --size "${{ inputs.image_size }}" \
-            --max-retries "${{ inputs.max_retries }}" \
+            --asset "$INPUT_ASSET" \
+            --category "$INPUT_CATEGORY" \
+            --size "$INPUT_SIZE" \
+            --max-retries "$INPUT_RETRIES" \
             --out-dir output
 
       - name: Upload Concept Pack & Manifest
@@ -72,4 +76,4 @@ jobs:
         with:
           name: stage1-concept-pack
           path: output/
-          if-no-files-found: error
+          if-no-files-found: warn

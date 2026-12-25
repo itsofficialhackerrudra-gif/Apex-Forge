@@ -1,0 +1,252 @@
+{
+  "schema_version": 1,
+  "last_web_verified": "2026-12-25",
+  "notes": [
+    "Limits with confidence 'third_party' or 'conflicting' are planning values, not guarantees.",
+    "null means the provider publishes no figure. Nothing is guessed.",
+    "{model} and {account_id} are filled at runtime by scripts/verify_all_15_apis.py."
+  ],
+  "providers": {
+    "google": {
+      "env": ["GOOGLE_API_KEY"],
+      "quota_scope": "per project, per model; daily reset at midnight Pacific",
+      "terms": "free tier"
+    },
+    "groq": {
+      "env": ["GROQ_API_KEY"],
+      "quota_scope": "per organization, per model",
+      "terms": "free plan"
+    },
+    "cloudflare": {
+      "env": ["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN"],
+      "quota_scope": "10000 neurons/day shared by all models; reset 00:00 UTC",
+      "terms": "free allocation"
+    },
+    "nvidia": {
+      "env": ["NVIDIA_API_KEY"],
+      "quota_scope": "per account, varies by model",
+      "terms": "trial only, not for production use"
+    },
+    "openrouter": {
+      "env": ["OPENROUTER_API_KEY"],
+      "quota_scope": "20 RPM; 50 requests/day (1000 after $10 lifetime credits), shared by all :free models",
+      "terms": "free models"
+    },
+    "cohere": {
+      "env": ["COHERE_API_KEY"],
+      "quota_scope": "1000 calls/month across all endpoints",
+      "terms": "trial key: non-commercial use only"
+    },
+    "huggingface": {
+      "env": [],
+      "quota_scope": "model weights download",
+      "terms": "open weights; check the model licence"
+    },
+    "kaggle": {
+      "env": ["KAGGLE_API_TOKEN"],
+      "quota_scope": "about 30 GPU hours/week, floating; 12 hour session cap",
+      "terms": "phone-verified account"
+    }
+  },
+  "agents": [
+    {
+      "id": 1,
+      "name": "prompt_expander",
+      "role": "Turns a short asset idea into detailed image prompts",
+      "provider": "google",
+      "kind": "google_generate",
+      "model": "gemma-4-31b-it",
+      "requested_model": "gemma-4-31b-it",
+      "endpoint": "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+      "limits": {"rpm": 30, "rpd": 14400, "tpm": 16000},
+      "limits_confidence": "third_party",
+      "fallback": [5, 11]
+    },
+    {
+      "id": 2,
+      "name": "art_director",
+      "role": "Checks prompts and concept images against the style guide",
+      "provider": "google",
+      "kind": "google_generate",
+      "model": "gemini-3.5-flash-lite",
+      "requested_model": "gemini-2.5-flash",
+      "endpoint": "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+      "limits": {"rpm": 15, "rpd": 500, "tpm": 250000},
+      "limits_confidence": "third_party",
+      "fallback": [9]
+    },
+    {
+      "id": 3,
+      "name": "orchestrator",
+      "role": "Plans the batch and decides retries",
+      "provider": "groq",
+      "kind": "openai_chat",
+      "model": "openai/gpt-oss-120b",
+      "requested_model": "openai/gpt-oss-120b",
+      "endpoint": "https://api.groq.com/openai/v1/chat/completions",
+      "limits": {"rpm": 10, "rpd": 100, "tpm": 8000, "tpd": 200000},
+      "limits_confidence": "conflicting",
+      "fallback": [13, 11]
+    },
+    {
+      "id": 4,
+      "name": "script_writer",
+      "role": "Writes Blender cleanup and export scripts",
+      "provider": "groq",
+      "kind": "openai_chat",
+      "model": "qwen/qwen3.8-27b",
+      "requested_model": "qwen/qwen3.8-27b",
+      "endpoint": "https://api.groq.com/openai/v1/chat/completions",
+      "limits": {"rpm": 10, "rpd": 100, "tpm": 8000, "tpd": 200000},
+      "limits_confidence": "conflicting",
+      "fallback": [10, 3]
+    },
+    {
+      "id": 5,
+      "name": "metadata_formatter",
+      "role": "Produces asset names, tags and JSON metadata",
+      "provider": "groq",
+      "kind": "openai_chat",
+      "model": "openai/gpt-oss-20b",
+      "requested_model": "llama-3.3-70b-versatile",
+      "endpoint": "https://api.groq.com/openai/v1/chat/completions",
+      "limits": {"rpm": 10, "rpd": 100, "tpm": 8000, "tpd": 200000},
+      "limits_confidence": "conflicting",
+      "fallback": [1, 11]
+    },
+    {
+      "id": 6,
+      "name": "concept_artist",
+      "role": "Generates the single-object concept image",
+      "provider": "cloudflare",
+      "kind": "cloudflare_flux",
+      "model": "@cf/black-forest-labs/flux-2-klein-4b",
+      "requested_model": "@cf/black-forest-labs/flux-2-klein-4b",
+      "endpoint": "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/{model}",
+      "limits": {"neurons_per_day_shared": 10000, "approx_neurons_per_1024px_image": 104},
+      "limits_confidence": "third_party",
+      "fallback": []
+    },
+    {
+      "id": 7,
+      "name": "image_gate",
+      "role": "Rejects concept images that are unsuitable for image-to-3D",
+      "provider": "cloudflare",
+      "kind": "cloudflare_moondream",
+      "model": "@cf/moondream/moondream3.1-9B-A2B",
+      "requested_model": "@cf/moondream/moondream3.1-9B-A2B",
+      "endpoint": "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/{model}",
+      "limits": {"neurons_per_day_shared": 10000},
+      "limits_confidence": "third_party",
+      "fallback": [9, 2]
+    },
+    {
+      "id": 8,
+      "name": "mesh_generator",
+      "role": "Image-to-3D (GLB) on the Kaggle GPU",
+      "provider": "huggingface",
+      "kind": "hf_weights",
+      "model": "microsoft/TRELLIS-image-large",
+      "requested_model": "microsoft/trellis-2",
+      "requested_kind": "catalog_listing",
+      "requested_endpoint": "https://integrate.api.nvidia.com/v1/models",
+      "requested_provider": "nvidia",
+      "endpoint": "https://huggingface.co/api/models/{model}",
+      "limits": {"min_vram_gb": 16, "runs_on": "agent 15"},
+      "limits_confidence": "third_party",
+      "fallback": []
+    },
+    {
+      "id": 9,
+      "name": "render_judge",
+      "role": "Scores turntable renders of the mesh",
+      "provider": "nvidia",
+      "kind": "openai_chat",
+      "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+      "requested_model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+      "endpoint": "https://integrate.api.nvidia.com/v1/chat/completions",
+      "limits": {"rpm": 40},
+      "limits_confidence": "third_party",
+      "fallback": [2, 12]
+    },
+    {
+      "id": 10,
+      "name": "geometry_reviewer",
+      "role": "Second opinion on multi-view geometry defects",
+      "provider": "nvidia",
+      "kind": "openai_chat",
+      "model": "qwen/qwen4-35b-a3b",
+      "requested_model": "Qwen/Qwen4-35B-A3B",
+      "endpoint": "https://integrate.api.nvidia.com/v1/chat/completions",
+      "extra_body": {"chat_template_kwargs": {"enable_thinking": false}},
+      "limits": {"rpm": 40},
+      "limits_confidence": "conflicting",
+      "fallback": [9, 4]
+    },
+    {
+      "id": 11,
+      "name": "universal_fallback",
+      "role": "Takes over simple text tasks when another agent is exhausted",
+      "provider": "openrouter",
+      "kind": "openai_chat",
+      "model": "openrouter/free",
+      "requested_model": "openrouter/free",
+      "endpoint": "https://openrouter.ai/api/v1/chat/completions",
+      "limits": {"rpm": 20, "rpd_shared": 50},
+      "limits_confidence": "official",
+      "fallback": [1]
+    },
+    {
+      "id": 12,
+      "name": "manifest_auditor",
+      "role": "Long-context audit of batch manifests and logs",
+      "provider": "openrouter",
+      "kind": "openai_chat",
+      "model": "particle-ai/particle-1:free",
+      "requested_model": "particle-ai/particle-1:free",
+      "endpoint": "https://openrouter.ai/api/v1/chat/completions",
+      "limits": {"rpm": 20, "rpd_shared": 50},
+      "limits_confidence": "official",
+      "fallback": [11]
+    },
+    {
+      "id": 13,
+      "name": "failure_analyst",
+      "role": "Diagnoses repeated pipeline failures",
+      "provider": "openrouter",
+      "kind": "openai_chat",
+      "model": "nvidia/nemotron-3-ultra-550b-a55b:free",
+      "requested_model": "nvidia/nemotron-3-ultra-550b-a55b:free",
+      "endpoint": "https://openrouter.ai/api/v1/chat/completions",
+      "limits": {"rpm": 20, "rpd_shared": 50},
+      "limits_confidence": "official",
+      "fallback": [3, 11]
+    },
+    {
+      "id": 14,
+      "name": "catalog_writer",
+      "role": "Writes asset descriptions (non-commercial use only on a trial key)",
+      "provider": "cohere",
+      "kind": "cohere_chat",
+      "model": "command-a-03-2025",
+      "requested_model": "command-a-03-2025",
+      "endpoint": "https://api.cohere.com/v2/chat",
+      "limits": {"rpm": 20, "calls_per_month": 1000},
+      "limits_confidence": "official",
+      "fallback": [5]
+    },
+    {
+      "id": 15,
+      "name": "gpu_executor",
+      "role": "Runs mesh generation and rendering kernels",
+      "provider": "kaggle",
+      "kind": "kaggle_quota",
+      "model": "NvidiaTeslaT4",
+      "requested_model": "NvidiaTeslaT4",
+      "endpoint": "kaggle quota --format json",
+      "limits": {"gpu_hours_per_week": 30, "session_hours": 12},
+      "limits_confidence": "third_party",
+      "fallback": []
+    }
+  ]
+}

@@ -1,24 +1,71 @@
-name: 1-Click API Truth Check
+# Run: GitHub -> Actions -> "Test API Keys" -> Run workflow
+# Note: agent 14 (Cohere) needs a 9th secret, COHERE_API_KEY. Without it, agent 14 shows FAIL.
+name: Test API Keys
 
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
-      - name: Repo Code Uthao
-        uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@v6
 
-      - name: Python Setup Karo
-        uses: actions/setup-python@v5
+      - name: Set up Python
+        uses: actions/setup-python@v6
         with:
-          python-version: '3.11'
+          python-version: "3.12"
 
-      - name: Zaroori Libraries Install Karo
-        run: pip install -U "kaggle>=2.2" requests
+      - name: Arrange files
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p config scripts
+          place() {
+            if [ -f "$1" ]; then
+              cp "$1" "$2"
+            elif [ ! -f "$2" ]; then
+              echo "::error::$1 not found in repo root or at $2"
+              exit 1
+            fi
+          }
+          place agents.json config/agents.json
+          place verify_all_15_apis.py scripts/verify_all_15_apis.py
+          python -m json.tool config/agents.json > /dev/null
 
-      - name: Sabhi 15 Agents Ka Live Truth Test Chalao
+      - name: Install dependencies
+        run: python -m pip install --upgrade "kaggle>=2.2" requests
+
+      - name: Configure Kaggle credentials
+        shell: bash
+        env:
+          RAW_USER: ${{ secrets.KAGGLE_USERNAME }}
+          RAW_KEY: ${{ secrets.KAGGLE_KEY }}
+        run: |
+          set -euo pipefail
+          user="$(printf '%s' "$RAW_USER" | tr -d '[:space:]')"
+          key="$(printf '%s' "$RAW_KEY" | tr -d '[:space:]')"
+          if [ -z "$key" ]; then
+            echo "::warning::KAGGLE_KEY is empty; agent 15 will FAIL"
+            exit 0
+          fi
+          echo "::add-mask::$key"
+          case "$key" in
+            KGAT_*)
+              echo "KAGGLE_API_TOKEN=$key" >> "$GITHUB_ENV"
+              ;;
+            *)
+              echo "KAGGLE_USERNAME=$user" >> "$GITHUB_ENV"
+              echo "KAGGLE_KEY=$key" >> "$GITHUB_ENV"
+              ;;
+          esac
+
+      - name: Verify all 15 agents
         env:
           GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
@@ -26,153 +73,25 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
-          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
-          KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
+          COHERE_API_KEY: ${{ secrets.COHERE_API_KEY }}
+        run: python -u scripts/verify_all_15_apis.py --json-out report.json
+
+      - name: Print PASS / FAIL table
+        if: always()
+        shell: bash
         run: |
-          python - << 'EOF'
-          import os, json, subprocess, requests
-
-          results = []
-
-          def record(agent_id, name, provider, ok, detail):
-              status = "✅ PASS" if ok else "❌ FAIL"
-              results.append((agent_id, name, provider, status, detail))
-
-          # 1. Google AI Studio (Agents 1, 8, 10)
-          g_key = os.getenv("GOOGLE_API_KEY", "").strip()
-          g_base = "https://generativelanguage" + "about:sanitized"
-          for aid, name, model in [
-              ("Agent 1", "Spec Planner", "gemma-4-31b-it"),
-              ("Agent 8", "SEO Listing Writer", "gemma-4-31b-it"),
-              ("Agent 10", "Visual Judge #1", "gemini-3.5-flash-lite"),
-          ]:
-              if not g_key:
-                  record(aid, f"{name} ({model})", "Google AI", False, "GOOGLE_API_KEY missing")
-                  continue
-              try:
-                  url = f"{g_base}{model}:generateContent?key={g_key}"
-                  r = requests.post(url, json={"contents": [{"parts": [{"text": "Reply OK"}]}]}, timeout=20)
-                  record(aid, f"{name} ({model})", "Google AI", r.status_code == 200, f"HTTP {r.status_code}")
-              except Exception as e:
-                  record(aid, f"{name} ({model})", "Google AI", False, str(e)[:60])
-
-          # 2. Groq (Agents 4, 5, 13)
-          groq_key = os.getenv("GROQ_API_KEY", "").strip()
-          groq_url = "https://api" + "about:sanitized"
-          for aid, name, model in [
-              ("Agent 4", "Hard-Surface Coder", "openai/gpt-oss-120b"),
-              ("Agent 5", "Retopology Rigger", "qwen/qwen3.8-27b"),
-              ("Agent 13", "Code Syntax Auditor", "openai/gpt-oss-20b"),
-          ]:
-              if not groq_key:
-                  record(aid, f"{name} ({model})", "Groq", False, "GROQ_API_KEY missing")
-                  continue
-              try:
-                  r = requests.post(
-                      groq_url,
-                      headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
-                      json={"model": model, "messages": [{"role": "user", "content": "Reply OK"}], "max_tokens": 5},
-                      timeout=20,
-                  )
-                  rem = r.headers.get("x-ratelimit-remaining-requests", "?")
-                  record(aid, f"{name} ({model})", "Groq", r.status_code == 200, f"HTTP {r.status_code} | Rem: {rem}")
-              except Exception as e:
-                  record(aid, f"{name} ({model})", "Groq", False, str(e)[:60])
-
-          # 3. Cloudflare Workers AI (Agents 2, 12)
-          cf_id = os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip()
-          cf_tok = os.getenv("CLOUDFLARE_API_TOKEN", "").strip()
-          cf_base = "https://api" + "about:sanitized"
-          for aid, name, model, payload in [
-              ("Agent 2", "Concept Artist", "@cf/black-forest-labs/flux-2-klein-4b", {"prompt": "red sports car"}),
-              ("Agent 12", "Floating Parts Judge", "@cf/moondream/moondream3.1-9B-A2B", {"prompt": "Describe"}),
-          ]:
-              if not (cf_id and cf_tok):
-                  record(aid, f"{name} ({model})", "Cloudflare", False, "CF ID/Token missing")
-                  continue
-              try:
-                  url = f"{cf_base}{cf_id}/ai/run/{model}"
-                  r = requests.post(url, headers={"Authorization": f"Bearer {cf_tok}"}, json=payload, timeout=25)
-                  ok = r.status_code in (200, 400)
-                  note = "Live & Auth OK" if r.status_code == 200 else f"HTTP {r.status_code} (Auth OK, needs image)"
-                  if r.status_code in (401, 403, 404):
-                      ok = False
-                      note = f"HTTP {r.status_code} Auth/Model Error"
-                  record(aid, f"{name} ({model})", "Cloudflare", ok, note)
-              except Exception as e:
-                  record(aid, f"{name} ({model})", "Cloudflare", False, str(e)[:60])
-
-          # 4. NVIDIA NIM (Agents 3, 11, 14)
-          nv_key = os.getenv("NVIDIA_API_KEY", "").strip()
-          nv_url = "https://integrate.api" + "about:sanitized"
-          for aid, name, model in [
-              ("Agent 3", "Base Sculpt/Coder", "qwen/qwen3-235b-a22b"),
-              ("Agent 11", "Symmetry Vision Judge", "nvidia/nemotron-3.5-super-vl-120b-a12b"),
-              ("Agent 14", "3D Math Auditor", "nvidia/llama-3.3-nemotron-super-49b-v1"),
-          ]:
-              if not nv_key:
-                  record(aid, f"{name} ({model})", "NVIDIA NIM", False, "NVIDIA_API_KEY missing")
-                  continue
-              try:
-                  r = requests.post(
-                      nv_url,
-                      headers={"Authorization": f"Bearer {nv_key}", "Content-Type": "application/json"},
-                      json={"model": model, "messages": [{"role": "user", "content": "Reply OK"}], "max_tokens": 5},
-                      timeout=25,
-                  )
-                  record(aid, f"{name} ({model})", "NVIDIA NIM", r.status_code == 200, f"HTTP {r.status_code}")
-              except Exception as e:
-                  record(aid, f"{name} ({model})", "NVIDIA NIM", False, str(e)[:60])
-
-          # 5. OpenRouter (Agents 6, 9, 15)
-          or_key = os.getenv("OPENROUTER_API_KEY", "").strip()
-          or_url = "https://openrouter" + ".ai/api/v1/chat/completions"
-          for aid, name, model in [
-              ("Agent 6", "PBR Shader Artist", "openrouter/free"),
-              ("Agent 9", "Auto-Patcher", "particle-ai/particle-1:free"),
-              ("Agent 15", "Consensus Gatekeeper", "nvidia/nemotron-3-ultra-550b-a55b:free"),
-          ]:
-              if not or_key:
-                  record(aid, f"{name} ({model})", "OpenRouter", False, "OPENROUTER_API_KEY missing")
-                  continue
-              try:
-                  r = requests.post(
-                      or_url,
-                      headers={"Authorization": f"Bearer {or_key}", "Content-Type": "application/json"},
-                      json={"model": model, "messages": [{"role": "user", "content": "Reply OK"}], "max_tokens": 5},
-                      timeout=25,
-                  )
-                  record(aid, f"{name} ({model})", "OpenRouter", r.status_code == 200, f"HTTP {r.status_code}")
-              except Exception as e:
-                  record(aid, f"{name} ({model})", "OpenRouter", False, str(e)[:60])
-
-          # 6. Kaggle T4 x2 GPU CLI Check (Agent 7)
-          k_user = os.getenv("KAGGLE_USERNAME", "").strip()
-          k_key = os.getenv("KAGGLE_KEY", "").strip()
-          if not k_key:
-              record("Agent 7", "Kaggle T4 x2 GPU", "Kaggle", False, "KAGGLE_KEY missing")
-          else:
-              env = os.environ.copy()
-              if k_key.startswith("KGAT_"):
-                  env["KAGGLE_API_TOKEN"] = k_key
-              else:
-                  os.makedirs(os.path.expanduser("~/.kaggle"), exist_ok=True)
-                  k_path = os.path.expanduser("~/.kaggle/kaggle.json")
-                  with open(k_path, "w") as f:
-                      json.dump({"username": k_user, "key": k_key}, f)
-                  os.chmod(k_path, 0o600)
-              proc = subprocess.run(["kaggle", "kernels", "list", "--mine"], capture_output=True, text=True, env=env)
-              err = (proc.stderr or proc.stdout).strip()[:65]
-              record("Agent 7", "Kaggle T4 x2 GPU", "Kaggle", proc.returncode == 0, "Auth & CLI OK" if proc.returncode == 0 else err)
-
-          print("\n" + "="*85)
-          print(f"{'AGENT':<10} | {'MODEL / ROLE':<42} | {'STATUS':<8} | {'DETAILS'}")
-          print("="*85)
-          passed = 0
-          for aid, name, prov, st, det in results:
-              if "PASS" in st:
-                  passed += 1
-              print(f"{aid:<10} | {name[:42]:<42} | {st:<8} | {det}")
-          print("="*85)
-          print(f"TOTAL VERIFIED: {passed}/15 READY")
-          EOF
+          python - << 'PY'
+          import json, pathlib
+          path = pathlib.Path("report.json")
+          if not path.is_file():
+              print("report.json was not created; check the earlier steps.")
+              raise SystemExit(0)
+          rows = json.loads(path.read_text(encoding="utf-8"))["results"]
+          print(f"{'#':>2}  {'AGENT':<20} {'STATUS':<6} MODEL")
+          print("-" * 80)
+          for r in rows:
+              print(f"{r['id']:>2}  {r['name']:<20} {r['status']:<6} {r['model']}")
+          passed = sum(r["status"] == "PASS" for r in rows)
+          print("-" * 80)
+          print(f"{passed}/{len(rows)} PASS, {len(rows) - passed} FAIL")
+          PY

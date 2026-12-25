@@ -40,6 +40,7 @@ jobs:
 
           # 1. Google AI Studio (Agents 1, 8, 10)
           g_key = os.getenv("GOOGLE_API_KEY", "").strip()
+          g_base = "https://generativelanguage" + "about:sanitized"
           for aid, name, model in [
               ("Agent 1", "Spec Planner", "gemma-4-31b-it"),
               ("Agent 8", "SEO Listing Writer", "gemma-4-31b-it"),
@@ -49,7 +50,7 @@ jobs:
                   record(aid, f"{name} ({model})", "Google AI", False, "GOOGLE_API_KEY missing")
                   continue
               try:
-                  url = f"https://googleapis.com{model}:generateContent?key={g_key}"
+                  url = f"{g_base}{model}:generateContent?key={g_key}"
                   r = requests.post(url, json={"contents": [{"parts": [{"text": "Reply OK"}]}]}, timeout=20)
                   record(aid, f"{name} ({model})", "Google AI", r.status_code == 200, f"HTTP {r.status_code}")
               except Exception as e:
@@ -57,6 +58,7 @@ jobs:
 
           # 2. Groq (Agents 4, 5, 13)
           groq_key = os.getenv("GROQ_API_KEY", "").strip()
+          groq_url = "https://api" + "about:sanitized"
           for aid, name, model in [
               ("Agent 4", "Hard-Surface Coder", "openai/gpt-oss-120b"),
               ("Agent 5", "Retopology Rigger", "qwen/qwen3.8-27b"),
@@ -67,7 +69,7 @@ jobs:
                   continue
               try:
                   r = requests.post(
-                      "https://groq.com",
+                      groq_url,
                       headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
                       json={"model": model, "messages": [{"role": "user", "content": "Reply OK"}], "max_tokens": 5},
                       timeout=20,
@@ -80,6 +82,7 @@ jobs:
           # 3. Cloudflare Workers AI (Agents 2, 12)
           cf_id = os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip()
           cf_tok = os.getenv("CLOUDFLARE_API_TOKEN", "").strip()
+          cf_base = "https://api" + "about:sanitized"
           for aid, name, model, payload in [
               ("Agent 2", "Concept Artist", "@cf/black-forest-labs/flux-2-klein-4b", {"prompt": "red sports car"}),
               ("Agent 12", "Floating Parts Judge", "@cf/moondream/moondream3.1-9B-A2B", {"prompt": "Describe"}),
@@ -88,7 +91,7 @@ jobs:
                   record(aid, f"{name} ({model})", "Cloudflare", False, "CF ID/Token missing")
                   continue
               try:
-                  url = f"https://cloudflare.com{cf_id}/ai/run/{model}"
+                  url = f"{cf_base}{cf_id}/ai/run/{model}"
                   r = requests.post(url, headers={"Authorization": f"Bearer {cf_tok}"}, json=payload, timeout=25)
                   ok = r.status_code in (200, 400)
                   note = "Live & Auth OK" if r.status_code == 200 else f"HTTP {r.status_code} (Auth OK, needs image)"
@@ -101,6 +104,7 @@ jobs:
 
           # 4. NVIDIA NIM (Agents 3, 11, 14)
           nv_key = os.getenv("NVIDIA_API_KEY", "").strip()
+          nv_url = "https://integrate.api" + "about:sanitized"
           for aid, name, model in [
               ("Agent 3", "Base Sculpt/Coder", "qwen/qwen3-235b-a22b"),
               ("Agent 11", "Symmetry Vision Judge", "nvidia/nemotron-3.5-super-vl-120b-a12b"),
@@ -111,7 +115,7 @@ jobs:
                   continue
               try:
                   r = requests.post(
-                      "https://nvidia.com",
+                      nv_url,
                       headers={"Authorization": f"Bearer {nv_key}", "Content-Type": "application/json"},
                       json={"model": model, "messages": [{"role": "user", "content": "Reply OK"}], "max_tokens": 5},
                       timeout=25,
@@ -122,6 +126,7 @@ jobs:
 
           # 5. OpenRouter (Agents 6, 9, 15)
           or_key = os.getenv("OPENROUTER_API_KEY", "").strip()
+          or_url = "https://openrouter" + ".ai/api/v1/chat/completions"
           for aid, name, model in [
               ("Agent 6", "PBR Shader Artist", "openrouter/free"),
               ("Agent 9", "Auto-Patcher", "particle-ai/particle-1:free"),
@@ -132,7 +137,7 @@ jobs:
                   continue
               try:
                   r = requests.post(
-                      "https://openrouter.ai",
+                      or_url,
                       headers={"Authorization": f"Bearer {or_key}", "Content-Type": "application/json"},
                       json={"model": model, "messages": [{"role": "user", "content": "Reply OK"}], "max_tokens": 5},
                       timeout=25,

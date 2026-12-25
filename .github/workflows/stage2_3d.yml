@@ -1,0 +1,104 @@
+name: Stage 2 - 3D Factory & Code Council
+
+on:
+  workflow_dispatch:
+    inputs:
+      stage1_run_id:
+        description: "Optional Stage 1 Run ID (leave blank to auto-use latest Midnight Vortex pack)"
+        required: false
+        default: ""
+        type: string
+      body_tris:
+        description: "Target triangle count for car body (underbody adds ~4k extra)"
+        required: false
+        default: "42000"
+        type: string
+      wheel_tris:
+        description: "Hard triangle cap per standalone wheel"
+        required: false
+        default: "4500"
+        type: string
+      skip_kaggle:
+        description: "Test 5-Layer Code Council & Blender Dry-Run ONLY (do not run Kaggle GPU)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  verify-and-build-3d:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Kaggle CLI & Headless Blender (for Dry-Run Gate)
+        run: |
+          python -m pip install --upgrade "kaggle>=2.2"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq blender
+
+      - name: Step 1 — Run 5-Layer Multi-AI Code Council & Real Blender Dry-Run
+        env:
+          GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY || secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          COHERE_API_KEY: ${{ secrets.COHERE_API_KEY }}
+        run: |
+          python scripts/verify_code_council.py \
+            --target scripts/blender_process.py \
+            --report-out council_report.json
+
+      - name: Step 2 — Auto-Fetch Latest Stage 1 Concept Pack
+        if: ${{ !inputs.skip_kaggle }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_RUN_ID: ${{ inputs.stage1_run_id }}
+        run: |
+          mkdir -p stage1_pack
+          RUN_ID="$INPUT_RUN_ID"
+          if [ -z "$RUN_ID" ]; then
+            RUN_ID=$(gh run list --workflow stage1_concept.yml --status success --limit 1 --json databaseId -q '.[0].databaseId')
+          fi
+          if [ -z "$RUN_ID" ]; then
+            echo "ERROR: No successful Stage 1 run found. Run Stage 1 first." >&2
+            exit 1
+          fi
+          echo "Downloading Stage 1 artifact from run $RUN_ID..."
+          gh run download "$RUN_ID" -n stage1-concept-pack -D stage1_pack
+
+      - name: Step 3 — Run Kaggle Tesla T4 GPU 3D Generation & Blender Export
+        if: ${{ !inputs.skip_kaggle }}
+        env:
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_KEY || secrets.KAGGLE_API_TOKEN || secrets.KAGGLE_KEY }}
+          INPUT_BODY_TRIS: ${{ inputs.body_tris }}
+          INPUT_WHEEL_TRIS: ${{ inputs.wheel_tris }}
+        run: |
+          python scripts/stage2_kaggle_bridge.py \
+            --stage1-dir stage1_pack \
+            --blender-script scripts/blender_process.py \
+            --out-dir output_3d \
+            --kaggle-user rudrapratapsharma999 \
+            --body-tris "$INPUT_BODY_TRIS" \
+            --wheel-tris "$INPUT_WHEEL_TRIS"
+
+      - name: Upload Council Report & Stage 2 3D Pack
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stage2-3d-pack
+          path: |
+            council_report.json
+            output_3d/
+          if-no-files-found: warn

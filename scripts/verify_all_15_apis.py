@@ -22,7 +22,7 @@ import uuid
 import zlib
 from pathlib import Path
 
-USER_AGENT = "asset-factory-verifier/2.2"
+USER_AGENT = "asset-factory-verifier/2.3"
 CF_GRAPHQL = "https://api.cloudflare.com/client/v4/graphql"
 OPENROUTER_KEY_URL = "https://openrouter.ai/api/v1/key"
 CF_DAILY_NEURONS = 10000
@@ -113,9 +113,9 @@ def http_raw(
     body: bytes | None,
     timeout: int,
 ) -> tuple[int, dict, bytes]:
-    """Perform HTTP call with 1 automatic retry on HTTP 429 or 5xx."""
+    """Perform HTTP call with up to 2 automatic retries on HTTP 429 or 5xx."""
     request_headers = {"User-Agent": USER_AGENT, "Accept": "application/json", **headers}
-    for attempt in (1, 2):
+    for attempt in (1, 2, 3):
         request = urllib.request.Request(url, data=body, headers=request_headers, method=method)
         try:
             with urllib.request.urlopen(request, timeout=timeout) as response:
@@ -126,24 +126,24 @@ def http_raw(
                     raise CheckError(f"HTTP {status}: request was not completed synchronously")
                 return status, response_headers, raw
         except urllib.error.HTTPError as exc:
-            if attempt == 1 and (exc.code >= 500 or exc.code == 429):
+            if attempt < 3 and (exc.code >= 500 or exc.code == 429):
                 retry_after = exc.headers.get("Retry-After") if exc.headers else None
-                wait_s = 5.0
+                wait_s = 5.0 * attempt
                 if retry_after:
                     try:
                         wait_s = min(max(float(retry_after), 1.0), 15.0)
                     except ValueError:
-                        wait_s = 5.0
+                        wait_s = 5.0 * attempt
                 time.sleep(wait_s)
                 continue
             detail = exc.read().decode("utf-8", "replace")
             raise CheckError(scrub(f"HTTP {exc.code}: {' '.join(detail.split())[:220]}")) from None
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            if attempt == 1:
-                time.sleep(3)
+            if attempt < 3:
+                time.sleep(3.0 * attempt)
                 continue
             raise CheckError(scrub(f"network error: {exc}")) from None
-    raise CheckError("request failed after retry")
+    raise CheckError("request failed after retries")
 
 
 def http(method: str, url: str, headers: dict, body: bytes | None, timeout: int):
@@ -373,21 +373,27 @@ def check_flux(agent: dict, model: str, timeout: int, check_vision: bool):
 
 
 def check_moondream(agent: dict, model: str, timeout: int, check_vision: bool):
-    image = "data:image/png;base64," + base64.b64encode(test_png()).decode("ascii")
-    payload = {
-        "task": "query",
-        "image": image,
-        "question": "What colour is this image?",
-        "reasoning": False,
-        "max_tokens": 32,
-    }
-    _, data = post_json(cloudflare_url(agent, model), bearer("CLOUDFLARE_API_TOKEN"), payload, timeout)
-    res = cloudflare_result(data)
-    answer = extract_text(res)
-    if not answer:
-        preview = json.dumps(res)[:220]
-        raise CheckError(f"no answer in response (result={preview})")
-    return f"answer: {' '.join(answer.split())[:60]}", cloudflare_quota(timeout)
+    png_bytes = test_png(128)
+    raw_b64 = base64.b64encode(png_bytes).decode("ascii")
+    data_uri = "data:image/png;base64," + raw_b64
+    attempts = [
+        ("query+data_uri", {"task": "query", "image": data_uri, "question": "What colour is this image?", "max_tokens": 64}),
+        ("query+raw_b64", {"task": "query", "image": raw_b64, "question": "What colour is this image?", "max_tokens": 64}),
+        ("prompt+bytes", {"prompt": "What colour is this image?", "image": list(png_bytes), "max_tokens": 64}),
+        ("messages+url", {"messages": [{"role": "user", "content": [{"type": "text", "text": "What colour is this image?"}, {"type": "image_url", "image_url": {"url": data_uri}}]}], "max_tokens": 64}),
+    ]
+    errors = []
+    for label, payload in attempts:
+        try:
+            _, data = post_json(cloudflare_url(agent, model), bearer("CLOUDFLARE_API_TOKEN"), payload, timeout)
+            res = cloudflare_result(data)
+            answer = extract_text(res)
+            if answer:
+                return f"answer ({label}): {' '.join(answer.split())[:60]}", cloudflare_quota(timeout)
+            errors.append(f"{label}=empty({json.dumps(res)[:80]})")
+        except CheckError as exc:
+            errors.append(f"{label}={str(exc)[:100]}")
+    raise CheckError("all formats failed: " + " | ".join(errors)[:220])
 
 
 def check_cohere(agent: dict, model: str, timeout: int, check_vision: bool):

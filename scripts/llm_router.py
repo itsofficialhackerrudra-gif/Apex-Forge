@@ -19,8 +19,9 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-USER_AGENT = "apex-forge-router/1.0"
+USER_AGENT = "apex-forge-router/1.1"
 NON_COMMERCIAL_IDS = {9, 10, 14}
+VISION_CAPABLE_IDS = {2, 7, 9, 13}
 SECRET_VARS = (
     "GOOGLE_API_KEY",
     "GEMINI_API_KEY",
@@ -136,7 +137,13 @@ class AgentRouter:
                     return status, rheaders, raw
             except urllib.error.HTTPError as exc:
                 if attempt < 3 and (exc.code >= 500 or exc.code == 429):
-                    wait_s = min(3.0 * attempt, 10.0)
+                    retry_after = exc.headers.get("Retry-After") if exc.headers else None
+                    wait_s = min(3.0 * attempt, 12.0)
+                    if retry_after:
+                        try:
+                            wait_s = min(max(float(retry_after), 1.0), 15.0)
+                        except ValueError:
+                            pass
                     time.sleep(wait_s)
                     continue
                 detail = exc.read().decode("utf-8", "replace")
@@ -165,7 +172,7 @@ class AgentRouter:
                 continue
             chain.append(aid)
             for fb in self.agents[aid].get("fallback", []):
-                if fb not in chain:
+                if int(fb) not in chain:
                     queue.append(int(fb))
         for fb in extra_fallbacks:
             if fb not in chain and fb in self.agents:
@@ -200,7 +207,11 @@ class AgentRouter:
             if not cands:
                 raise RouterError("google returned no candidates")
             parts = (cands[0].get("content") or {}).get("parts") or []
-            non_thought = [p.get("text", "") for p in parts if isinstance(p, dict) and p.get("text") and not p.get("thought")]
+            non_thought = [
+                p.get("text", "")
+                for p in parts
+                if isinstance(p, dict) and p.get("text") and not p.get("thought")
+            ]
             texts = non_thought or [p.get("text", "") for p in parts if isinstance(p, dict) and p.get("text")]
             out = "\n".join(texts).strip()
             if not out:
@@ -271,10 +282,10 @@ class AgentRouter:
         agent_id: int,
         system_prompt: str,
         user_prompt: str,
-        max_tokens: int = 1200,
+        max_tokens: int = 1500,
         temperature: float = 0.4,
     ) -> tuple[str, dict[str, Any]]:
-        chain = self._build_chain(agent_id, extra_fallbacks=[3, 5, 2, 11])
+        chain = self._build_chain(agent_id, extra_fallbacks=[2, 5, 3, 11])
         errors: list[str] = []
         for aid in chain:
             agent = self.agents[aid]
@@ -293,14 +304,14 @@ class AgentRouter:
         agent_id: int,
         system_prompt: str,
         user_prompt: str,
-        max_tokens: int = 1400,
+        max_tokens: int = 2048,
         temperature: float = 0.25,
     ) -> tuple[Any, dict[str, Any]]:
         strict_sys = (
             system_prompt.strip()
             + "\nReturn ONLY valid JSON. Do not include markdown fences, comments, or extra prose."
         )
-        chain = self._build_chain(agent_id, extra_fallbacks=[3, 5, 2, 11])
+        chain = self._build_chain(agent_id, extra_fallbacks=[2, 5, 3, 11])
         errors: list[str] = []
         for aid in chain:
             agent = self.agents[aid]
@@ -321,14 +332,15 @@ class AgentRouter:
         prompt: str,
         image_bytes: bytes,
         mime_type: str = "image/png",
-        max_tokens: int = 600,
+        max_tokens: int = 800,
     ) -> tuple[Any, dict[str, Any]]:
         b64 = base64.b64encode(image_bytes).decode("ascii")
         strict_prompt = (
             prompt.strip()
             + "\nReturn ONLY valid JSON with no markdown fences or extra text."
         )
-        chain = self._build_chain(agent_id, extra_fallbacks=[7, 2, 13])
+        raw_chain = self._build_chain(agent_id, extra_fallbacks=[7, 13, 2])
+        chain = [aid for aid in raw_chain if aid in VISION_CAPABLE_IDS]
         errors: list[str] = []
         for aid in chain:
             agent = self.agents[aid]
@@ -353,8 +365,15 @@ class AgentRouter:
                     if not cands:
                         raise RouterError("no vision candidates")
                     parts = (cands[0].get("content") or {}).get("parts") or []
-                    texts = [p.get("text", "") for p in parts if isinstance(p, dict) and p.get("text") and not p.get("thought")]
+                    non_thought = [
+                        p.get("text", "")
+                        for p in parts
+                        if isinstance(p, dict) and p.get("text") and not p.get("thought")
+                    ]
+                    texts = non_thought or [p.get("text", "") for p in parts if isinstance(p, dict) and p.get("text")]
                     text = "\n".join(texts).strip()
+                    if not text:
+                        raise RouterError("empty google vision text")
                 elif provider in ("openrouter", "nvidia"):
                     key_name = "OPENROUTER_API_KEY" if provider == "openrouter" else "NVIDIA_API_KEY"
                     payload = {
@@ -383,6 +402,8 @@ class AgentRouter:
                     if not choices:
                         raise RouterError("no vision choices")
                     text = ((choices[0].get("message") or {}).get("content") or "").strip()
+                    if not text:
+                        raise RouterError("empty vision content")
                 else:
                     continue
 

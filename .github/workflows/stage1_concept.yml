@@ -1,0 +1,75 @@
+name: Stage 1 - Modular Concept Factory
+
+on:
+  workflow_dispatch:
+    inputs:
+      asset_name:
+        description: "Asset idea (e.g. widebody JDM sports car, matte midnight blue, carbon rear wing)"
+        required: true
+        default: "widebody JDM sports car, matte midnight blue with forged carbon front splitter and GT rear wing"
+        type: string
+      category:
+        description: "Modular preset"
+        required: true
+        default: "vehicle"
+        type: choice
+        options:
+          - vehicle
+          - weapon
+          - prop
+      image_size:
+        description: "FLUX studio concept resolution"
+        required: false
+        default: "1024"
+        type: choice
+        options:
+          - "1024"
+          - "768"
+          - "512"
+      max_retries:
+        description: "Max FLUX retries per part if Vision Gate score < 7"
+        required: false
+        default: "2"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  generate-concepts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Run Stage 1 Modular Concept Pipeline
+        env:
+          GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY || secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          COHERE_API_KEY: ${{ secrets.COHERE_API_KEY }}
+        run: |
+          python scripts/stage1_concept.py \
+            --asset "${{ inputs.asset_name }}" \
+            --category "${{ inputs.category }}" \
+            --size "${{ inputs.image_size }}" \
+            --max-retries "${{ inputs.max_retries }}" \
+            --out-dir output
+
+      - name: Upload Concept Pack & Manifest
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stage1-concept-pack
+          path: output/
+          if-no-files-found: error

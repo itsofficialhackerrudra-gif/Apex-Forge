@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Apex-Forge Stage 2 Headless Blender Processor (Blender 3.x & 4.x safe).
+"""Apex-Forge Stage 2 Headless Blender Processor (Blender 3.x, 4.x & 5.x safe).
 
 Zero Voxel Remesh. Preserves glTF parent transforms, applies UV-preserving
 Collapse Decimation, Weighted Normals, measured-height procedural underbody kit,
@@ -16,6 +16,7 @@ import shutil
 import sys
 from pathlib import Path
 
+import addon_utils
 import bmesh
 import bpy
 from mathutils import Vector
@@ -33,6 +34,24 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--render-size", type=int, default=640, help="Render width/height in pixels")
     parser.add_argument("--dry-run", action="store_true", help="Run full pipeline on a 1200-tri dummy car mesh")
     return parser.parse_args(argv)
+
+
+def ensure_addon(module_name: str) -> None:
+    try:
+        addon_utils.enable(module_name, default_set=False, persistent=False)
+    except Exception:
+        pass
+
+
+def ensure_node_tree(datablock):
+    """Access node_tree cleanly across Blender 3.x, 4.x, and 5.x without deprecation warnings."""
+    nt = getattr(datablock, "node_tree", None)
+    if nt is not None:
+        return nt
+    if hasattr(datablock, "use_nodes"):
+        datablock.use_nodes = True
+        return getattr(datablock, "node_tree", None)
+    return None
 
 
 def clear_scene() -> None:
@@ -68,8 +87,8 @@ def create_dummy_car_mesh() -> bpy.types.Object:
     bm.free()
 
     mat = bpy.data.materials.new(name="MidnightBlueTest")
-    mat.use_nodes = True
-    bsdf = mat.node_tree.nodes.get("Principled BSDF")
+    nt = ensure_node_tree(mat)
+    bsdf = nt.nodes.get("Principled BSDF") if nt else None
     if bsdf:
         bsdf.inputs["Base Color"].default_value = (0.04, 0.11, 0.28, 1.0)
         if "Metallic" in bsdf.inputs:
@@ -81,6 +100,7 @@ def create_dummy_car_mesh() -> bpy.types.Object:
 
 
 def import_and_merge_glb(in_path: Path, part_id: str) -> bpy.types.Object:
+    ensure_addon("io_scene_gltf2")
     bpy.ops.import_scene.gltf(filepath=str(in_path))
     bpy.context.view_layer.update()
 
@@ -179,14 +199,14 @@ def apply_sharp_weighted_normals(obj: bpy.types.Object, angle_deg: float = 35.0)
     wn.keep_sharp = True
     try:
         bpy.ops.object.modifier_apply(modifier=wn.name)
-    except RuntimeError:
+    except Exception:
         obj.modifiers.remove(wn)
 
 
 def make_underbody_material() -> bpy.types.Material:
     mat = bpy.data.materials.new(name="M_Underbody_Steel")
-    mat.use_nodes = True
-    bsdf = mat.node_tree.nodes.get("Principled BSDF")
+    nt = ensure_node_tree(mat)
+    bsdf = nt.nodes.get("Principled BSDF") if nt else None
     if bsdf:
         bsdf.inputs["Base Color"].default_value = (0.055, 0.058, 0.064, 1.0)
         if "Metallic" in bsdf.inputs:
@@ -207,8 +227,15 @@ def add_box_to_bm(
     bmesh.ops.translate(bm, vec=center, verts=verts)
 
 
-def measure_center_floor_z(hero: bpy.types.Object, long_x: bool, length: float, width: float, bmin_z: float, height: float) -> float:
-    """Measure actual underside Z of the car hull between wheels so underbody never hides inside the mesh."""
+def measure_center_floor_z(
+    hero: bpy.types.Object,
+    long_x: bool,
+    length: float,
+    width: float,
+    bmin_z: float,
+    height: float,
+) -> float:
+    """Measure actual underside Z of the car hull between wheels so underbody never hides inside."""
     mw = hero.matrix_world
     zs: list[float] = []
     l_lim = length * 0.24
@@ -221,7 +248,6 @@ def measure_center_floor_z(hero: bpy.types.Object, long_x: bool, length: float, 
             zs.append(p.z)
     if zs:
         zs.sort()
-        # 5th percentile avoids single stray spike vertex while finding real underside plane
         floor_z = zs[max(0, int(len(zs) * 0.05))]
         return max(bmin_z + 0.055, min(floor_z, bmin_z + height * 0.25))
     return bmin_z + max(0.08, height * 0.10)
@@ -236,7 +262,6 @@ def add_underbody_kit(hero: bpy.types.Object, part_id: str) -> bpy.types.Object:
     height = dims.z
     floor_z = measure_center_floor_z(hero, long_x, length, width, bmin.z, height)
 
-    # Anchor components right at/below measured underside so they are always visible when flipped
     z_pan = floor_z + 0.005
     z_rail = max(bmin.z + 0.045, floor_z - 0.015)
     z_pipe = max(bmin.z + 0.035, floor_z - 0.028)
@@ -248,20 +273,15 @@ def add_underbody_kit(hero: bpy.types.Object, part_id: str) -> bpy.types.Object:
         return (l_len, w_len, z_len) if long_x else (w_len, l_len, z_len)
 
     bm = bmesh.new()
-    # Central floor pan & transmission tunnel spine
     add_box_to_bm(bm, pt(0.0, 0.0, z_pan), sz(length * 0.66, width * 0.54, 0.032))
     add_box_to_bm(bm, pt(0.0, 0.0, z_rail), sz(length * 0.58, width * 0.11, 0.042))
 
     for side in (-1.0, 1.0):
-        # Twin chassis frame rails
         add_box_to_bm(bm, pt(0.0, side * width * 0.23, z_rail), sz(length * 0.70, 0.072, 0.048))
-        # Dual exhaust pipes & rear mufflers
         add_box_to_bm(bm, pt(-length * 0.04, side * width * 0.11, z_pipe), sz(length * 0.66, 0.044, 0.040))
         add_box_to_bm(bm, pt(-length * 0.30, side * width * 0.14, z_rail), sz(length * 0.14, 0.13, 0.082))
-        # Brake & fuel lines running beside inner frame rails
         add_box_to_bm(bm, pt(0.0, side * width * 0.18, z_pipe + 0.006), sz(length * 0.62, 0.015, 0.015))
 
-    # Front & rear axles, differentials, and suspension wishbone arms
     for axle_pos in (length * 0.27, -length * 0.27):
         add_box_to_bm(bm, pt(axle_pos, 0.0, z_rail), sz(0.068, width * 0.64, 0.058))
         add_box_to_bm(bm, pt(axle_pos, 0.0, z_rail), sz(0.17, 0.17, 0.095))
@@ -269,7 +289,6 @@ def add_underbody_kit(hero: bpy.types.Object, part_id: str) -> bpy.types.Object:
             add_box_to_bm(bm, pt(axle_pos + 0.075, side * width * 0.24, z_rail - 0.005), sz(0.045, width * 0.18, 0.032))
             add_box_to_bm(bm, pt(axle_pos - 0.075, side * width * 0.24, z_rail - 0.005), sz(0.045, width * 0.18, 0.032))
 
-    # Rear aerodynamic diffuser strakes
     for rib_i in range(-2, 3):
         add_box_to_bm(bm, pt(-length * 0.35, rib_i * width * 0.10, z_pipe), sz(length * 0.12, 0.018, 0.048))
 
@@ -300,7 +319,6 @@ def create_ucx_collision(hero: bpy.types.Object, part_id: str, max_ucx_tris: int
     bpy.context.collection.objects.link(ucx)
     ucx.hide_render = True
 
-    # Keep UE5 collision hull lightweight (<= max_ucx_tris)
     if count_tris(ucx) > max_ucx_tris:
         decimate_uv_safe(ucx, max_ucx_tris)
     return ucx
@@ -312,12 +330,14 @@ def export_all_formats(
     visual_objs: list[bpy.types.Object],
     ucx_obj: bpy.types.Object,
 ) -> tuple[dict[str, str], str]:
+    ensure_addon("io_scene_fbx")
+    ensure_addon("io_scene_gltf2")
     out_dir.mkdir(parents=True, exist_ok=True)
     paths: dict[str, str] = {}
 
     try:
         bpy.ops.file.pack_all()
-    except RuntimeError:
+    except Exception:
         pass
 
     blend_path = out_dir / f"{part_id}.blend"
@@ -330,18 +350,25 @@ def export_all_formats(
         obj.select_set(True)
     bpy.context.view_layer.objects.active = visual_objs[0]
     fbx_path = out_dir / f"{part_id}.fbx"
-    bpy.ops.export_scene.fbx(
-        filepath=str(fbx_path),
-        use_selection=True,
-        path_mode="COPY",
-        embed_textures=True,
-    )
+    try:
+        bpy.ops.export_scene.fbx(
+            filepath=str(fbx_path),
+            use_selection=True,
+            path_mode="COPY",
+            embed_textures=True,
+        )
+    except Exception:
+        bpy.ops.export_scene.fbx(
+            filepath=str(fbx_path),
+            use_selection=True,
+        )
     paths["fbx"] = fbx_path.name
 
     # Standard GLB (visual meshes only)
     bpy.ops.object.select_all(action="DESELECT")
     for obj in visual_objs:
         obj.select_set(True)
+    bpy.context.view_layer.objects.active = visual_objs[0]
     glb_path = out_dir / f"{part_id}.glb"
     bpy.ops.export_scene.gltf(
         filepath=str(glb_path),
@@ -350,7 +377,7 @@ def export_all_formats(
     )
     paths["glb"] = glb_path.name
 
-    # WebP + Draco compressed GLB with safe fallback if distro Blender lacks Draco
+    # WebP + Draco compressed GLB with safe fallback ladder
     webp_path = out_dir / f"{part_id}_webp.glb"
     webp_mode = "webp_draco"
     try:
@@ -364,7 +391,7 @@ def export_all_formats(
         )
         if not webp_path.is_file() or webp_path.stat().st_size < 100:
             raise RuntimeError("empty webp+draco output")
-    except (TypeError, RuntimeError):
+    except Exception:
         webp_mode = "webp_only"
         try:
             bpy.ops.export_scene.gltf(
@@ -375,7 +402,7 @@ def export_all_formats(
             )
             if not webp_path.is_file() or webp_path.stat().st_size < 100:
                 raise RuntimeError("empty webp output")
-        except (TypeError, RuntimeError):
+        except Exception:
             webp_mode = "glb_copy_fallback"
             shutil.copy2(glb_path, webp_path)
 
@@ -389,6 +416,7 @@ def render_inspection_views(
     hero: bpy.types.Object,
     render_size: int,
 ) -> list[str]:
+    ensure_addon("cycles")
     renders_dir = out_dir / "renders"
     renders_dir.mkdir(parents=True, exist_ok=True)
 
@@ -402,8 +430,8 @@ def render_inspection_views(
 
     world = bpy.data.worlds.new("StudioWorld")
     scene.world = world
-    world.use_nodes = True
-    bg = world.node_tree.nodes.get("Background")
+    wnt = ensure_node_tree(world)
+    bg = wnt.nodes.get("Background") if wnt else None
     if bg:
         bg.inputs[0].default_value = (0.92, 0.93, 0.95, 1.0)
         bg.inputs[1].default_value = 1.2
@@ -456,6 +484,7 @@ def render_inspection_views(
 
 def main() -> int:
     args = parse_args()
+    print(f"[STAGE 1/6] Init Blender {bpy.app.version_string} (dry_run={args.dry_run})", flush=True)
     clear_scene()
 
     if args.dry_run:
@@ -469,21 +498,27 @@ def main() -> int:
         add_underbody = args.add_underbody
         render_size = args.render_size
 
+    print("[STAGE 2/6] Scale, pivot & UV-safe decimation", flush=True)
     normalize_scale_and_pivot(hero, args.target_size)
     raw_tris, final_hero_tris = decimate_uv_safe(hero, args.target_tris)
     apply_sharp_weighted_normals(hero, angle_deg=35.0)
 
+    print("[STAGE 3/6] Underbody kit & UCX collision", flush=True)
     visual_objs = [hero]
     underbody_tris = 0
     if add_underbody:
         under_obj = add_underbody_kit(hero, args.part_id)
         visual_objs.append(under_obj)
         underbody_tris = count_tris(under_obj)
-
     ucx_obj = create_ucx_collision(hero, args.part_id)
+
+    print("[STAGE 4/6] Exporting 4 formats (.blend, .fbx, .glb, _webp.glb)", flush=True)
     exports, webp_mode = export_all_formats(args.out_dir, args.part_id, visual_objs, ucx_obj)
+
+    print("[STAGE 5/6] Rendering 5 inspection views (CPU Cycles)", flush=True)
     renders = render_inspection_views(args.out_dir, args.part_id, hero, render_size)
 
+    print("[STAGE 6/6] Writing stats JSON", flush=True)
     bmin, bmax = world_bbox(hero)
     dims = bmax - bmin
     stats = {

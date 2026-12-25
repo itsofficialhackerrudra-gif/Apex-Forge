@@ -18,12 +18,7 @@ jobs:
       - name: Zaroori Libraries Install Karo
         run: pip install -U "kaggle>=2.2" requests
 
-      - name: Folder Path Auto-Fix Karo
-        run: |
-          mkdir -p config
-          cp agents.json config/agents.json
-
-      - name: Sabhi 15 APIs Ka Live Test Chalao
+      - name: Sabhi 15 Agents Ka Live Truth Test Chalao
         env:
           GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
@@ -33,5 +28,148 @@ jobs:
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
           KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
           KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
-          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_KEY }}
-        run: python verify_all_15_apis.py
+        run: |
+          python - << 'EOF'
+          import os, json, subprocess, requests
+
+          results = []
+
+          def record(agent_id, name, provider, ok, detail):
+              status = "✅ PASS" if ok else "❌ FAIL"
+              results.append((agent_id, name, provider, status, detail))
+
+          # 1. Google AI Studio (Agents 1, 8, 10)
+          g_key = os.getenv("GOOGLE_API_KEY", "").strip()
+          for aid, name, model in [
+              ("Agent 1", "Spec Planner", "gemma-4-31b-it"),
+              ("Agent 8", "SEO Listing Writer", "gemma-4-31b-it"),
+              ("Agent 10", "Visual Judge #1", "gemini-3.5-flash-lite"),
+          ]:
+              if not g_key:
+                  record(aid, f"{name} ({model})", "Google AI", False, "GOOGLE_API_KEY missing")
+                  continue
+              try:
+                  r = requests.post(
+                      f"https://googleapis.com{model}:generateContent?key={g_key}",
+                      json={"contents": [{"parts": [{"text": "Reply OK"}]}]},
+                      timeout=20,
+                  )
+                  record(aid, f"{name} ({model})", "Google AI", r.status_code == 200, f"HTTP {r.status_code}")
+              except Exception as e:
+                  record(aid, f"{name} ({model})", "Google AI", False, str(e)[:60])
+
+          # 2. Groq (Agents 4, 5, 13)
+          groq_key = os.getenv("GROQ_API_KEY", "").strip()
+          for aid, name, model in [
+              ("Agent 4", "Hard-Surface Coder", "openai/gpt-oss-120b"),
+              ("Agent 5", "Retopology Rigger", "qwen/qwen3.8-27b"),
+              ("Agent 13", "Code Syntax Auditor", "openai/gpt-oss-20b"),
+          ]:
+              if not groq_key:
+                  record(aid, f"{name} ({model})", "Groq", False, "GROQ_API_KEY missing")
+                  continue
+              try:
+                  r = requests.post(
+                      "https://groq.com",
+                      headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
+                      json={"model": model, "messages": [{"role": "user", "content": "Reply OK"}], "max_tokens": 5},
+                      timeout=20,
+                  )
+                  rem = r.headers.get("x-ratelimit-remaining-requests", "?")
+                  record(aid, f"{name} ({model})", "Groq", r.status_code == 200, f"HTTP {r.status_code} | Rem: {rem}")
+              except Exception as e:
+                  record(aid, f"{name} ({model})", "Groq", False, str(e)[:60])
+
+          # 3. Cloudflare Workers AI (Agents 2, 12)
+          cf_id = os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip()
+          cf_tok = os.getenv("CLOUDFLARE_API_TOKEN", "").strip()
+          for aid, name, model, payload in [
+              ("Agent 2", "Concept Artist", "@cf/black-forest-labs/flux-2-klein-4b", {"prompt": "red sports car"}),
+              ("Agent 12", "Floating Parts Judge", "@cf/moondream/moondream3.1-9B-A2B", {"prompt": "Describe"}),
+          ]:
+              if not (cf_id and cf_tok):
+                  record(aid, f"{name} ({model})", "Cloudflare", False, "CF ID/Token missing")
+                  continue
+              try:
+                  r = requests.post(
+                      f"https://cloudflare.com{cf_id}/ai/run/{model}",
+                      headers={"Authorization": f"Bearer {cf_tok}"},
+                      json=payload,
+                      timeout=25,
+                  )
+                  ok = r.status_code in (200, 400)
+                  note = "Live & Auth OK" if r.status_code == 200 else f"HTTP {r.status_code} (Auth OK, needs image)"
+                  if r.status_code in (401, 403, 404):
+                      ok = False
+                      note = f"HTTP {r.status_code} Auth/Model Error"
+                  record(aid, f"{name} ({model})", "Cloudflare", ok, note)
+              except Exception as e:
+                  record(aid, f"{name} ({model})", "Cloudflare", False, str(e)[:60])
+
+          # 4. NVIDIA NIM (Agents 3, 11, 14)
+          nv_key = os.getenv("NVIDIA_API_KEY", "").strip()
+          for aid, name, model in [
+              ("Agent 3", "Base Sculpt/Coder", "qwen/qwen3-235b-a22b"),
+              ("Agent 11", "Symmetry Vision Judge", "nvidia/nemotron-3.5-super-vl-120b-a12b"),
+              ("Agent 14", "3D Math Auditor", "nvidia/llama-3.3-nemotron-super-49b-v1"),
+          ]:
+              if not nv_key:
+                  record(aid, f"{name} ({model})", "NVIDIA NIM", False, "NVIDIA_API_KEY missing")
+                  continue
+              try:
+                  r = requests.post(
+                      "https://nvidia.com",
+                      headers={"Authorization": f"Bearer {nv_key}", "Content-Type": "application/json"},
+                      json={"model": model, "messages": [{"role": "user", "content": "Reply OK"}], "max_tokens": 5},
+                      timeout=25,
+                  )
+                  record(aid, f"{name} ({model})", "NVIDIA NIM", r.status_code == 200, f"HTTP {r.status_code}")
+              except Exception as e:
+                  record(aid, f"{name} ({model})", "NVIDIA NIM", False, str(e)[:60])
+
+          # 5. OpenRouter (Agents 6, 9, 15)
+          or_key = os.getenv("OPENROUTER_API_KEY", "").strip()
+          for aid, name, model in [
+              ("Agent 6", "PBR Shader Artist", "openrouter/free"),
+              ("Agent 9", "Auto-Patcher", "particle-ai/particle-1:free"),
+              ("Agent 15", "Consensus Gatekeeper", "nvidia/nemotron-3-ultra-550b-a55b:free"),
+          ]:
+              if not or_key:
+                  record(aid, f"{name} ({model})", "OpenRouter", False, "OPENROUTER_API_KEY missing")
+                  continue
+              try:
+                  r = requests.post(
+                      "https://openrouter.ai",
+                      headers={"Authorization": f"Bearer {or_key}", "Content-Type": "application/json"},
+                      json={"model": model, "messages": [{"role": "user", "content": "Reply OK"}], "max_tokens": 5},
+                      timeout=25,
+                  )
+                  record(aid, f"{name} ({model})", "OpenRouter", r.status_code == 200, f"HTTP {r.status_code}")
+              except Exception as e:
+                  record(aid, f"{name} ({model})", "OpenRouter", False, str(e)[:60])
+
+          # 6. Kaggle T4 x2 GPU CLI Check (Agent 7)
+          k_user = os.getenv("KAGGLE_USERNAME", "").strip()
+          k_key = os.getenv("KAGGLE_KEY", "").strip()
+          if not (k_user and k_key):
+              record("Agent 7", "Kaggle T4 x2 GPU", "Kaggle", False, "KAGGLE_USERNAME/KEY missing")
+          else:
+              os.makedirs(os.path.expanduser("~/.kaggle"), exist_ok=True)
+              k_path = os.path.expanduser("~/.kaggle/kaggle.json")
+              with open(k_path, "w") as f:
+                  json.dump({"username": k_user, "key": k_key}, f)
+              os.chmod(k_path, 0o600)
+              proc = subprocess.run(["kaggle", "kernels", "list", "--mine"], capture_output=True, text=True)
+              record("Agent 7", "Kaggle T4 x2 GPU", "Kaggle", proc.returncode == 0, "Auth & CLI OK" if proc.returncode == 0 else proc.stderr.strip()[:60])
+
+          print("\n" + "="*85)
+          print(f"{'AGENT':<10} | {'MODEL / ROLE':<42} | {'STATUS':<8} | {'DETAILS'}")
+          print("="*85)
+          passed = 0
+          for aid, name, prov, st, det in results:
+              if "PASS" in st:
+                  passed += 1
+              print(f"{aid:<10} | {name[:42]:<42} | {st:<8} | {det}")
+          print("="*85)
+          print(f"TOTAL VERIFIED: {passed}/15 READY")
+          EOF

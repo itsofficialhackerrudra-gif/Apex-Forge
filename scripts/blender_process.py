@@ -3,8 +3,8 @@
 
 Zero Voxel Remesh. Preserves glTF parent transforms, applies UV-preserving
 Collapse Decimation, Weighted Normals, measured-height procedural underbody kit,
-low-poly UCX_ collision hull, 5 CPU Cycles renders, and 4-format export
-(.blend, .fbx, .glb, _webp.glb).
+low-poly UCX_ collision hull, 5 CPU Cycles renders, and version-safe 4-format
+export (.blend, .fbx, .glb, _webp.glb).
 """
 
 from __future__ import annotations
@@ -41,6 +41,15 @@ def ensure_addon(module_name: str) -> None:
         addon_utils.enable(module_name, default_set=False, persistent=False)
     except Exception:
         pass
+
+
+def filter_op_kwargs(op, kwargs: dict) -> dict:
+    """Keep only keyword args supported by the active Blender version's operator RNA."""
+    try:
+        valid_keys = set(op.get_rna_type().properties.keys())
+    except Exception:
+        return {"filepath": kwargs["filepath"]} if "filepath" in kwargs else {}
+    return {k: v for k, v in kwargs.items() if k in valid_keys}
 
 
 def ensure_node_tree(datablock):
@@ -344,62 +353,81 @@ def export_all_formats(
     bpy.ops.wm.save_as_mainfile(filepath=str(blend_path))
     paths["blend"] = blend_path.name
 
-    # FBX includes visual meshes + UCX collision for UE5/Unity
+    # FBX includes visual meshes + UCX collision (exact set currently in scene)
     bpy.ops.object.select_all(action="DESELECT")
     for obj in [*visual_objs, ucx_obj]:
         obj.select_set(True)
     bpy.context.view_layer.objects.active = visual_objs[0]
     fbx_path = out_dir / f"{part_id}.fbx"
+    fbx_kwargs = filter_op_kwargs(
+        bpy.ops.export_scene.fbx,
+        {
+            "filepath": str(fbx_path),
+            "use_selection": True,
+            "export_selected_objects": True,
+            "path_mode": "COPY",
+            "embed_textures": True,
+        },
+    )
+    print(f"[EXPORT] fbx kwargs -> {sorted(fbx_kwargs.keys())}", flush=True)
     try:
-        bpy.ops.export_scene.fbx(
-            filepath=str(fbx_path),
-            use_selection=True,
-            path_mode="COPY",
-            embed_textures=True,
-        )
+        bpy.ops.export_scene.fbx(**fbx_kwargs)
     except Exception:
-        bpy.ops.export_scene.fbx(
-            filepath=str(fbx_path),
-            use_selection=True,
-        )
+        bpy.ops.export_scene.fbx(filepath=str(fbx_path))
     paths["fbx"] = fbx_path.name
 
-    # Standard GLB (visual meshes only)
+    # Unlink UCX collision before GLB exports so collision hull never leaks into visual GLB
+    if ucx_obj.name in bpy.context.collection.objects:
+        bpy.context.collection.objects.unlink(ucx_obj)
+
     bpy.ops.object.select_all(action="DESELECT")
     for obj in visual_objs:
         obj.select_set(True)
     bpy.context.view_layer.objects.active = visual_objs[0]
+
     glb_path = out_dir / f"{part_id}.glb"
-    bpy.ops.export_scene.gltf(
-        filepath=str(glb_path),
-        export_format="GLB",
-        use_selection=True,
+    glb_kwargs = filter_op_kwargs(
+        bpy.ops.export_scene.gltf,
+        {
+            "filepath": str(glb_path),
+            "export_format": "GLB",
+            "use_selection": True,
+        },
     )
+    bpy.ops.export_scene.gltf(**glb_kwargs)
     paths["glb"] = glb_path.name
 
-    # WebP + Draco compressed GLB with safe fallback ladder
+    # WebP + Draco compressed GLB with version-safe fallback ladder
     webp_path = out_dir / f"{part_id}_webp.glb"
     webp_mode = "webp_draco"
     try:
-        bpy.ops.export_scene.gltf(
-            filepath=str(webp_path),
-            export_format="GLB",
-            use_selection=True,
-            export_image_format="WEBP",
-            export_draco_mesh_compression_enable=True,
-            export_draco_mesh_compression_level=6,
+        wd_kwargs = filter_op_kwargs(
+            bpy.ops.export_scene.gltf,
+            {
+                "filepath": str(webp_path),
+                "export_format": "GLB",
+                "use_selection": True,
+                "export_image_format": "WEBP",
+                "export_draco_mesh_compression_enable": True,
+                "export_draco_mesh_compression_level": 6,
+            },
         )
+        bpy.ops.export_scene.gltf(**wd_kwargs)
         if not webp_path.is_file() or webp_path.stat().st_size < 100:
             raise RuntimeError("empty webp+draco output")
     except Exception:
         webp_mode = "webp_only"
         try:
-            bpy.ops.export_scene.gltf(
-                filepath=str(webp_path),
-                export_format="GLB",
-                use_selection=True,
-                export_image_format="WEBP",
+            wo_kwargs = filter_op_kwargs(
+                bpy.ops.export_scene.gltf,
+                {
+                    "filepath": str(webp_path),
+                    "export_format": "GLB",
+                    "use_selection": True,
+                    "export_image_format": "WEBP",
+                },
             )
+            bpy.ops.export_scene.gltf(**wo_kwargs)
             if not webp_path.is_file() or webp_path.stat().st_size < 100:
                 raise RuntimeError("empty webp output")
         except Exception:
@@ -511,6 +539,7 @@ def main() -> int:
         visual_objs.append(under_obj)
         underbody_tris = count_tris(under_obj)
     ucx_obj = create_ucx_collision(hero, args.part_id)
+    ucx_tris = count_tris(ucx_obj)
 
     print("[STAGE 4/6] Exporting 4 formats (.blend, .fbx, .glb, _webp.glb)", flush=True)
     exports, webp_mode = export_all_formats(args.out_dir, args.part_id, visual_objs, ucx_obj)
@@ -529,7 +558,7 @@ def main() -> int:
         "hero_tris": final_hero_tris,
         "underbody_tris": underbody_tris,
         "total_visual_tris": final_hero_tris + underbody_tris,
-        "ucx_tris": count_tris(ucx_obj),
+        "ucx_tris": ucx_tris,
         "webp_export_mode": webp_mode,
         "dimensions_m": {
             "x": round(dims.x, 3),

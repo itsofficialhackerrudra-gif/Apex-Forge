@@ -1,71 +1,31 @@
-# Run: GitHub -> Actions -> "Test API Keys" -> Run workflow
-# Note: agent 14 (Cohere) needs a 9th secret, COHERE_API_KEY. Without it, agent 14 shows FAIL.
-name: Test API Keys
+name: 1-Click API Truth Check
 
 on:
   workflow_dispatch:
 
-permissions:
-  contents: read
-
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
     steps:
-      - name: Checkout
-        uses: actions/checkout@v6
+      - name: Repo Code Uthao
+        uses: actions/checkout@v4
 
-      - name: Set up Python
-        uses: actions/setup-python@v6
+      - name: Python Setup Karo
+        uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: '3.11'
 
-      - name: Arrange files
-        shell: bash
+      - name: Libraries Install Karo
+        run: pip install -U "kaggle>=2.2" requests
+
+      - name: Paths Auto-Fix Karo
         run: |
-          set -euo pipefail
-          mkdir -p config scripts
-          place() {
-            if [ -f "$1" ]; then
-              cp "$1" "$2"
-            elif [ ! -f "$2" ]; then
-              echo "::error::$1 not found in repo root or at $2"
-              exit 1
-            fi
-          }
-          place agents.json config/agents.json
-          place verify_all_15_apis.py scripts/verify_all_15_apis.py
-          python -m json.tool config/agents.json > /dev/null
+          mkdir -p config scripts ../config ../scripts
+          cp agents.json config/agents.json
+          cp agents.json ../config/agents.json
+          cp verify_all_15_apis.py scripts/verify_all_15_apis.py
 
-      - name: Install dependencies
-        run: python -m pip install --upgrade "kaggle>=2.2" requests
-
-      - name: Configure Kaggle credentials
-        shell: bash
-        env:
-          RAW_USER: ${{ secrets.KAGGLE_USERNAME }}
-          RAW_KEY: ${{ secrets.KAGGLE_KEY }}
-        run: |
-          set -euo pipefail
-          user="$(printf '%s' "$RAW_USER" | tr -d '[:space:]')"
-          key="$(printf '%s' "$RAW_KEY" | tr -d '[:space:]')"
-          if [ -z "$key" ]; then
-            echo "::warning::KAGGLE_KEY is empty; agent 15 will FAIL"
-            exit 0
-          fi
-          echo "::add-mask::$key"
-          case "$key" in
-            KGAT_*)
-              echo "KAGGLE_API_TOKEN=$key" >> "$GITHUB_ENV"
-              ;;
-            *)
-              echo "KAGGLE_USERNAME=$user" >> "$GITHUB_ENV"
-              echo "KAGGLE_KEY=$key" >> "$GITHUB_ENV"
-              ;;
-          esac
-
-      - name: Verify all 15 agents
+      - name: Live API Test Chalao
         env:
           GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
@@ -73,25 +33,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
-          COHERE_API_KEY: ${{ secrets.COHERE_API_KEY }}
-        run: python -u scripts/verify_all_15_apis.py --json-out report.json
-
-      - name: Print PASS / FAIL table
-        if: always()
-        shell: bash
-        run: |
-          python - << 'PY'
-          import json, pathlib
-          path = pathlib.Path("report.json")
-          if not path.is_file():
-              print("report.json was not created; check the earlier steps.")
-              raise SystemExit(0)
-          rows = json.loads(path.read_text(encoding="utf-8"))["results"]
-          print(f"{'#':>2}  {'AGENT':<20} {'STATUS':<6} MODEL")
-          print("-" * 80)
-          for r in rows:
-              print(f"{r['id']:>2}  {r['name']:<20} {r['status']:<6} {r['model']}")
-          passed = sum(r["status"] == "PASS" for r in rows)
-          print("-" * 80)
-          print(f"{passed}/{len(rows)} PASS, {len(rows) - passed} FAIL")
-          PY
+          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+          KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_KEY }}
+        run: python scripts/verify_all_15_apis.py

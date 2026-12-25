@@ -21,6 +21,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from llm_router import AgentRouter, RouterError
 
 
@@ -29,15 +30,25 @@ def slugify(text: str, max_len: int = 42) -> str:
     return (slug[:max_len].strip("_")) or "asset"
 
 
+def safe_int(val: Any, default: int = 15000) -> int:
+    try:
+        if isinstance(val, (int, float)):
+            return max(100, int(val))
+        cleaned = re.sub(r"[^0-9]", "", str(val))
+        return max(100, int(cleaned)) if cleaned else default
+    except (TypeError, ValueError):
+        return default
+
+
 def default_parts_for_category(asset_name: str, category: str) -> list[dict[str, Any]]:
     if category == "vehicle":
         return [
             {
                 "part_id": "hero_vehicle",
-                "role": "Complete exterior sports car body and aero silhouette",
+                "role": "Complete exterior sports car silhouette and aero body",
                 "target_tris": 38000,
                 "dimensions_m": {"length": 4.55, "width": 1.98, "height": 1.24},
-                "prompt_seed": f"complete exterior of {asset_name}, sleek widebody aerodynamics, closed tinted windows, aggressive front splitter and rear wing",
+                "prompt_seed": f"complete exterior of {asset_name}, sleek widebody aerodynamics, closed dark tinted windows, aggressive front splitter and rear wing",
             },
             {
                 "part_id": "hero_wheel",
@@ -75,6 +86,38 @@ def default_parts_for_category(asset_name: str, category: str) -> list[dict[str,
     ]
 
 
+def normalize_parts(raw_parts: list[Any], fallback_parts: list[dict[str, Any]], asset_name: str) -> list[dict[str, Any]]:
+    normalized: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for idx, item in enumerate(raw_parts):
+        if not isinstance(item, dict):
+            continue
+        fb = fallback_parts[min(idx, len(fallback_parts) - 1)]
+        pid = slugify(str(item.get("part_id") or fb["part_id"]), max_len=28)
+        if pid in seen_ids:
+            pid = f"{pid}_{idx + 1}"
+        seen_ids.add(pid)
+        role = str(item.get("role") or fb["role"]).strip()
+        seed = str(
+            item.get("prompt_seed")
+            or item.get("description")
+            or item.get("visual_description")
+            or fb["prompt_seed"]
+            or asset_name
+        ).strip()
+        dims = item.get("dimensions_m") if isinstance(item.get("dimensions_m"), dict) else fb["dimensions_m"]
+        normalized.append(
+            {
+                "part_id": pid,
+                "role": role,
+                "target_tris": safe_int(item.get("target_tris"), fb["target_tris"]),
+                "dimensions_m": dims,
+                "prompt_seed": seed,
+            }
+        )
+    return normalized or fallback_parts
+
+
 def plan_blueprint(router: AgentRouter, asset_name: str, category: str, style: str) -> tuple[dict[str, Any], dict[str, Any]]:
     fallback_parts = default_parts_for_category(asset_name, category)
     sys_prompt = (
@@ -95,7 +138,7 @@ Return JSON with this exact schema:
     {{
       "part_id": "snake_case_id",
       "role": "What this part is used for in-game",
-      "target_tris": 35000,
+      "target_tris": 38000,
       "dimensions_m": {{"length": 4.55, "width": 1.98, "height": 1.24}},
       "prompt_seed": "Detailed visual description of this isolated part for 3D concept art"
     }}
@@ -103,15 +146,18 @@ Return JSON with this exact schema:
 }}
 
 Rules:
-- For 'vehicle', output EXACTLY 2 parts: 'hero_vehicle' (the complete car) and 'hero_wheel' (one standalone matching wheel+tire+brake rotor).
+- For 'vehicle', output EXACTLY 2 parts: 'hero_vehicle' (complete car) and 'hero_wheel' (one standalone matching wheel+tire+brake rotor).
 - For 'weapon', output EXACTLY 2 parts: 'weapon_body' and 'weapon_magazine'.
 - For 'prop', output EXACTLY 1 part: 'hero_prop'.
 - NEVER use real-world trademarked brand names (no Ferrari, Porsche, Nissan, Glock, etc.) so the asset stays 100% commercial-safe.
 """
     try:
-        plan, meta = router.call_json(3, sys_prompt, user_prompt, max_tokens=1000, temperature=0.3)
+        plan, meta = router.call_json(3, sys_prompt, user_prompt, max_tokens=2048, temperature=0.3)
         if not isinstance(plan, dict) or not isinstance(plan.get("parts"), list) or not plan["parts"]:
             raise RouterError("blueprint missing parts list")
+        plan["display_name"] = str(plan.get("display_name") or asset_name.title()[:50]).strip()
+        plan["category"] = category
+        plan["parts"] = normalize_parts(plan["parts"], fallback_parts, asset_name)
         return plan, meta
     except RouterError as exc:
         print(f"[WARN] Blueprint agent failed ({exc}); using safe default blueprint.", flush=True)
@@ -149,12 +195,13 @@ Mandatory visual constraints for clean 3D mesh reconstruction:
 - Even soft diffuse studio lighting, crisp edges, realistic commercial PBR paint/metal/carbon materials.
 """
     try:
-        prompt_text, meta = router.call_text(1, sys_prompt, user_prompt, max_tokens=220, temperature=0.35)
+        prompt_text, meta = router.call_text(1, sys_prompt, user_prompt, max_tokens=1500, temperature=0.35)
         prompt_text = " ".join(prompt_text.strip().strip('"').split())
         if len(prompt_text) < 25:
             raise RouterError("prompt too short")
         return prompt_text, meta
-    except RouterError:
+    except RouterError as exc:
+        print(f"[WARN] Prompt expander failed ({exc}); using studio template.", flush=True)
         fallback = (
             f"3D product studio render of {part['prompt_seed']}, {style}, "
             "three-quarter front-left view, single isolated object centered with wide white margin, "
@@ -191,11 +238,11 @@ Return JSON with this exact schema:
 }}
 """
     try:
-        verdict, meta = router.call_vision_json(7, prompt, image_bytes, mime_type=mime_type, max_tokens=400)
+        verdict, meta = router.call_vision_json(7, prompt, image_bytes, mime_type=mime_type, max_tokens=800)
         if not isinstance(verdict, dict):
             raise RouterError("vision verdict not a JSON object")
         score = float(verdict.get("score", 0))
-        verdict["score"] = score
+        verdict["score"] = round(score, 1)
         verdict["pass"] = bool(verdict.get("pass", score >= 7.0)) and score >= 7.0
         return verdict, meta
     except (RouterError, ValueError, TypeError) as exc:
@@ -234,7 +281,7 @@ Return JSON with this exact schema:
 }}
 """
     try:
-        meta_json, used = router.call_json(5, sys_prompt, user_prompt, max_tokens=500, temperature=0.3)
+        meta_json, used = router.call_json(5, sys_prompt, user_prompt, max_tokens=2048, temperature=0.3)
         if isinstance(meta_json, dict):
             return meta_json, used
     except RouterError:
@@ -260,7 +307,7 @@ def write_github_summary(manifest: dict[str, Any]) -> None:
         "",
         f"- **Asset Slug:** `{manifest['asset_slug']}`",
         f"- **Category:** `{manifest['category']}` | **Commercial-Safe Mode:** `{manifest['commercial_safe']}`",
-        f"- **Planned Stage-2 Exports:** `.blend`, `.fbx`, `.glb`, `_webp.glb`",
+        f"- **Stage-2 Target Exports:** `.blend`, `.fbx`, `.glb`, `_webp.glb`",
         "",
         "| Part ID | Vision Score | Status | Attempts | Image File | Target Tris |",
         "|---|---|---|---|---|---|",
@@ -287,7 +334,6 @@ def main() -> int:
     )
     parser.add_argument("--size", type=int, default=1024, choices=[512, 768, 1024])
     parser.add_argument("--max-retries", type=int, default=2, help="Max generation attempts per part")
-    parser.add_argument("--commercial-safe", action="store_true", default=True)
     parser.add_argument("--allow-trial", action="store_true", help="Allow non-commercial trial agents (9, 10, 14)")
     parser.add_argument("--out-dir", type=Path, default=Path("output"))
     args = parser.parse_args()
@@ -308,8 +354,10 @@ def main() -> int:
     print(f"[PLAN] {display_name} ({asset_slug}) via #{bp_agent['agent_id']} {bp_agent['model']}", flush=True)
 
     part_results: list[dict[str, Any]] = []
+    failed_parts: list[str] = []
+
     for part in blueprint["parts"]:
-        part_id = slugify(str(part.get("part_id", "part")), max_len=28)
+        part_id = part["part_id"]
         print(f"\n--- Part: {part_id} ---", flush=True)
 
         best: dict[str, Any] | None = None
@@ -320,7 +368,13 @@ def main() -> int:
             prompt_text, prompt_agent = expand_studio_prompt(router, display_name, part, args.style, retry_hint)
             print(f"[Attempt {attempt}/{attempts_total}] Prompt via #{prompt_agent['agent_id']}: {prompt_text[:110]}...", flush=True)
 
-            img_bytes, ext, mime, flux_agent = router.call_flux(prompt_text, width=args.size, height=args.size)
+            try:
+                img_bytes, ext, mime, flux_agent = router.call_flux(prompt_text, width=args.size, height=args.size)
+            except RouterError as exc:
+                print(f"[Attempt {attempt}/{attempts_total}] FLUX ERROR: {exc}", flush=True)
+                time.sleep(2.0)
+                continue
+
             print(f"[Attempt {attempt}/{attempts_total}] FLUX OK ({len(img_bytes)} bytes, {mime})", flush=True)
 
             verdict, vis_agent = inspect_concept(router, part, img_bytes, mime)
@@ -333,9 +387,9 @@ def main() -> int:
 
             candidate = {
                 "part_id": part_id,
-                "role": part.get("role", ""),
-                "target_tris": int(part.get("target_tris", 15000)),
-                "dimensions_m": part.get("dimensions_m", {}),
+                "role": part["role"],
+                "target_tris": part["target_tris"],
+                "dimensions_m": part["dimensions_m"],
                 "attempts": attempt,
                 "final_prompt": prompt_text,
                 "prompt_agent": prompt_agent,
@@ -354,7 +408,11 @@ def main() -> int:
             retry_hint = str(verdict.get("retry_hint") or "; ".join(verdict.get("issues") or []))
             time.sleep(1.5)
 
-        assert best is not None
+        if best is None:
+            print(f"[ERROR] All FLUX attempts failed for part '{part_id}'.", flush=True)
+            failed_parts.append(part_id)
+            continue
+
         img_filename = f"{part_id}{best['ext']}"
         img_path = concepts_dir / img_filename
         img_path.write_bytes(best["image_bytes"])
@@ -379,6 +437,10 @@ def main() -> int:
             }
         )
 
+    if not part_results:
+        print("FATAL: No concept images were generated.", file=sys.stderr)
+        return 1
+
     metadata, meta_agent = generate_metadata(router, blueprint, asset_slug)
     manifest = {
         "schema_version": 1,
@@ -393,6 +455,7 @@ def main() -> int:
         "blueprint_agent": bp_agent,
         "metadata_agent": meta_agent,
         "metadata": metadata,
+        "failed_parts": failed_parts,
         "parts": part_results,
     }
 
@@ -400,7 +463,7 @@ def main() -> int:
     manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     write_github_summary(manifest)
     print(f"\nDONE in {manifest['elapsed_seconds']}s -> {manifest_path}", flush=True)
-    return 0
+    return 0 if not failed_parts else 1
 
 
 if __name__ == "__main__":

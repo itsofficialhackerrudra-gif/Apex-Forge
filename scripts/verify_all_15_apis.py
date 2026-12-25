@@ -4,12 +4,6 @@
 Requirements: Python 3.9+ stdlib only (+ 'kaggle>=2.2' CLI for agent 15).
 Token-efficient: 1 minimal request per agent; fallback coverage is computed without extra calls.
 
-Usage:
-  python scripts/verify_all_15_apis.py
-  python scripts/verify_all_15_apis.py --only 1,2,15
-  python scripts/verify_all_15_apis.py --vision
-  python scripts/verify_all_15_apis.py --delay 2.0 --json-out report.json
-
 Exit codes: 0 all PASS, 1 at least one FAIL, 2 config/argument error.
 """
 
@@ -30,7 +24,7 @@ import uuid
 import zlib
 from pathlib import Path
 
-USER_AGENT = "asset-factory-verifier/2.0"
+USER_AGENT = "asset-factory-verifier/2.1"
 CF_GRAPHQL = "https://api.cloudflare.com/client/v4/graphql"
 OPENROUTER_KEY_URL = "https://openrouter.ai/api/v1/key"
 CF_DAILY_NEURONS = 10000
@@ -45,6 +39,7 @@ SECRET_VARS = (
     "OPENROUTER_API_KEY",
     "COHERE_API_KEY",
     "KAGGLE_API_TOKEN",
+    "KAGGLE_API_KEY",
     "KAGGLE_KEY",
     "HF_TOKEN",
 )
@@ -289,10 +284,10 @@ def cloudflare_url(agent: dict, model: str) -> str:
     )
 
 
-def cloudflare_result(data: dict) -> dict:
+def cloudflare_result(data: dict):
     if not data.get("success", False):
         raise CheckError(scrub(f"Cloudflare error: {json.dumps(data.get('errors'))[:220]}"))
-    return data.get("result") or {}
+    return data.get("result")
 
 
 def cloudflare_quota(timeout: int) -> str:
@@ -347,7 +342,8 @@ def check_flux(agent: dict, model: str, timeout: int, check_vision: bool):
     except (UnicodeDecodeError, json.JSONDecodeError):
         raise CheckError(f"unexpected response content-type: {ctype or 'unknown'}") from None
 
-    image = cloudflare_result(data).get("image")
+    res = cloudflare_result(data) or {}
+    image = res.get("image") if isinstance(res, dict) else None
     if not image:
         raise CheckError("no image in response")
     try:
@@ -367,9 +363,22 @@ def check_moondream(agent: dict, model: str, timeout: int, check_vision: bool):
         "max_tokens": 32,
     }
     _, data = post_json(cloudflare_url(agent, model), bearer("CLOUDFLARE_API_TOKEN"), payload, timeout)
-    answer = cloudflare_result(data).get("answer")
+    res = cloudflare_result(data)
+    answer = None
+    if isinstance(res, str) and res.strip():
+        answer = res
+    elif isinstance(res, dict):
+        for key in ("answer", "response", "description", "text", "caption", "output"):
+            val = res.get(key)
+            if val:
+                answer = val
+                break
+        if not answer and isinstance(res.get("choices"), list) and res["choices"]:
+            msg = res["choices"][0].get("message") or {}
+            answer = msg.get("content") or res["choices"][0].get("text")
     if not answer:
-        raise CheckError("no answer in response")
+        preview = json.dumps(res)[:200]
+        raise CheckError(f"no answer in response (result={preview})")
     return f"answer: {' '.join(str(answer).split())[:60]}", cloudflare_quota(timeout)
 
 
@@ -410,11 +419,21 @@ def check_kaggle(agent: dict, model: str, timeout: int, check_vision: bool):
         k: v for k, v in os.environ.items()
         if not (k.startswith("KAGGLE_") and not v.strip())
     }
+    # Promote KGAT_ token from KAGGLE_API_KEY or KAGGLE_KEY into KAGGLE_API_TOKEN (no username needed).
+    for alt in ("KAGGLE_API_KEY", "KAGGLE_KEY"):
+        val = clean_env.get(alt, "").strip()
+        if val.startswith("KGAT_"):
+            clean_env.setdefault("KAGGLE_API_TOKEN", val)
+            clean_env.pop(alt, None)
+    if clean_env.get("KAGGLE_API_TOKEN", "").startswith("KGAT_"):
+        clean_env.pop("KAGGLE_KEY", None)
+        clean_env.pop("KAGGLE_API_KEY", None)
+        clean_env.pop("KAGGLE_USERNAME", None)
+
     has_token = "KAGGLE_API_TOKEN" in clean_env
-    has_legacy = "KAGGLE_USERNAME" in clean_env and "KAGGLE_KEY" in clean_env
     has_file = (Path.home() / ".kaggle" / "kaggle.json").is_file()
-    if not (has_token or has_legacy or has_file):
-        raise CheckError("KAGGLE_API_TOKEN is not set (and no ~/.kaggle/kaggle.json found)")
+    if not (has_token or has_file):
+        raise CheckError("KAGGLE_API_TOKEN / KAGGLE_API_KEY is not set")
 
     command = ["kaggle", "quota", "--format", "json"]
     try:
@@ -466,7 +485,7 @@ CHECKS = {
 def diagnose_failure(agent: dict, detail: str) -> str:
     low = detail.lower()
     if "is not set" in low:
-        return "Add this secret in GitHub Repo Settings -> Secrets and variables -> Actions (or .env)."
+        return "Add this secret in GitHub Repo Settings -> Secrets and variables -> Actions."
     if "http 401" in low or "http 403" in low:
         if agent["provider"] == "cloudflare":
             return "Check CLOUDFLARE_API_TOKEN ('Workers AI: Read/Edit') and CLOUDFLARE_ACCOUNT_ID."
@@ -478,7 +497,7 @@ def diagnose_failure(agent: dict, detail: str) -> str:
     if "degraded" in low or "http 400" in low:
         return "Upstream model degraded/rejected request; fallback chain will cover this role."
     if "kaggle" in low:
-        return "Verify KAGGLE_API_TOKEN secret, 'kaggle>=2.2' CLI, and phone-verified Kaggle account."
+        return "Verify KAGGLE_API_KEY holds your KGAT_ token and Kaggle account is phone-verified."
     if "timed out" in low or "network error" in low:
         return "Transient network/timeout issue; rerun with --timeout 180."
     return "Check provider dashboard status and inspect the exact error detail."
@@ -577,12 +596,11 @@ def write_github_summary(results: list, summary: dict) -> None:
         "|---|---|---|---|---|---|---|---|",
     ]
     for r in results:
-        badge = "PASS" if r["status"] == "PASS" else "FAIL"
         cells = [
             r["id"],
             r["name"],
             f"`{r['model']}`",
-            badge,
+            r["status"],
             f"{r['seconds']}s",
             r["detail"],
             r["quota"],

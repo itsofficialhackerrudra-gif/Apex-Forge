@@ -22,7 +22,7 @@ import uuid
 import zlib
 from pathlib import Path
 
-USER_AGENT = "asset-factory-verifier/2.3"
+USER_AGENT = "asset-factory-verifier/2.4"
 CF_GRAPHQL = "https://api.cloudflare.com/client/v4/graphql"
 OPENROUTER_KEY_URL = "https://openrouter.ai/api/v1/key"
 CF_DAILY_NEURONS = 10000
@@ -163,13 +163,21 @@ def bearer(env_name: str) -> dict:
     return {"Authorization": f"Bearer {env(env_name)}"}
 
 
-def test_png(size: int = 64) -> bytes:
-    """Build a solid red PNG in memory so vision checks need no external file."""
+def test_png(size: int = 128) -> bytes:
+    """Build a red square centered on a white background PNG in memory."""
     def chunk(tag: bytes, data: bytes) -> bytes:
         crc = zlib.crc32(tag + data) & 0xFFFFFFFF
         return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", crc)
 
-    rows = b"".join(b"\x00" + b"\xff\x00\x00" * size for _ in range(size))
+    margin = size // 4
+    white_row = b"\x00" + (b"\xff\xff\xff" * size)
+    box_row = (
+        b"\x00"
+        + (b"\xff\xff\xff" * margin)
+        + (b"\xe0\x20\x20" * (size - 2 * margin))
+        + (b"\xff\xff\xff" * margin)
+    )
+    rows = b"".join(box_row if margin <= y < size - margin else white_row for y in range(size))
     header = struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0)
     return (
         b"\x89PNG\r\n\x1a\n"
@@ -213,7 +221,7 @@ def check_google(agent: dict, model: str, timeout: int, check_vision: bool):
     if check_vision and agent["id"] == 2:
         b64 = base64.b64encode(test_png()).decode("ascii")
         parts = [
-            {"text": "What single colour is this image? Reply in one word."},
+            {"text": "What colour is the square in this image? Reply in one word."},
             {"inline_data": {"mime_type": "image/png", "data": b64}},
         ]
         mode = "vision"
@@ -245,7 +253,7 @@ def check_openai_chat(agent: dict, model: str, timeout: int, check_vision: bool)
     if check_vision and agent["id"] == 9:
         b64 = base64.b64encode(test_png()).decode("ascii")
         content: object = [
-            {"type": "text", "text": "What single colour is this image? Reply in one word."},
+            {"type": "text", "text": "What colour is the square in this image? Reply in one word."},
             {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}},
         ]
         mode = "vision"
@@ -377,22 +385,23 @@ def check_moondream(agent: dict, model: str, timeout: int, check_vision: bool):
     raw_b64 = base64.b64encode(png_bytes).decode("ascii")
     data_uri = "data:image/png;base64," + raw_b64
     attempts = [
-        ("query+data_uri", {"task": "query", "image": data_uri, "question": "What colour is this image?", "max_tokens": 64}),
-        ("query+raw_b64", {"task": "query", "image": raw_b64, "question": "What colour is this image?", "max_tokens": 64}),
-        ("prompt+bytes", {"prompt": "What colour is this image?", "image": list(png_bytes), "max_tokens": 64}),
-        ("messages+url", {"messages": [{"role": "user", "content": [{"type": "text", "text": "What colour is this image?"}, {"type": "image_url", "image_url": {"url": data_uri}}]}], "max_tokens": 64}),
+        ("prompt+data_uri", {"prompt": "What shape and colour do you see?", "image": data_uri, "max_tokens": 64}),
+        ("prompt+raw_b64", {"prompt": "What shape and colour do you see?", "image": raw_b64, "max_tokens": 64}),
+        ("caption+data_uri", {"task": "caption", "image": data_uri, "length": "short"}),
+        ("caption+raw_b64", {"task": "caption", "image": raw_b64, "length": "short"}),
+        ("query+data_uri", {"task": "query", "image": data_uri, "question": "What colour is the square?"}),
     ]
     errors = []
     for label, payload in attempts:
         try:
             _, data = post_json(cloudflare_url(agent, model), bearer("CLOUDFLARE_API_TOKEN"), payload, timeout)
             res = cloudflare_result(data)
-            answer = extract_text(res)
+            answer = extract_text(res) or extract_text(data)
             if answer:
                 return f"answer ({label}): {' '.join(answer.split())[:60]}", cloudflare_quota(timeout)
-            errors.append(f"{label}=empty({json.dumps(res)[:80]})")
+            errors.append(f"{label}=empty({json.dumps(data)[:90]})")
         except CheckError as exc:
-            errors.append(f"{label}={str(exc)[:100]}")
+            errors.append(f"{label}={str(exc)[:90]}")
     raise CheckError("all formats failed: " + " | ".join(errors)[:220])
 
 
@@ -640,7 +649,7 @@ def main() -> int:
     parser.add_argument("--only", help="comma-separated agent ids, e.g. 1,2,15")
     parser.add_argument("--as-requested", action="store_true", help="test originally requested model IDs")
     parser.add_argument("--vision", action="store_true", help="also test PNG vision input on agents 2 & 9")
-    parser.add_argument("--delay", type=float, default=1.5, help="seconds between requests (avoids burst 429)")
+    parser.add_argument("--delay", type=float, default=2.0, help="seconds between requests (avoids burst 429)")
     parser.add_argument("--timeout", type=int, default=120, help="seconds per request")
     parser.add_argument("--json-out", type=Path, help="write JSON report to this file")
     args = parser.parse_args()

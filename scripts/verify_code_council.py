@@ -4,8 +4,8 @@
 Layers:
   1. Static AST & Rule Guard (syntax check + hard ban on Voxel Remesh / unguarded Blender 3/4 traps).
   2. Blind 3-Agent Review Panel (#1 Math/Geometry, #5 Blender API, #13 Edge-Case/Crash).
-  3. Minority Veto Collector (any single dissenting agent forces leader audit with evidence).
-  4. Real Machine Truth-Test (runs actual Headless Blender --dry-run and verifies all 4 exports + renders).
+  3. Minority Veto Cross-Examination (if any single agent dissents, opposing reviewers must audit that exact bug and CONCEDE or REBUT with proof).
+  4. Real Machine Truth-Test (runs actual Headless Blender --dry-run testing decimation, 4.55m scale, underbody, low-poly UCX_, 4 exports, and 5 renders).
   5. Leader Final Verdict (#3 gpt-oss-120b) synthesizes Layers 1-4 into APPROVE or REJECT.
 """
 
@@ -57,17 +57,17 @@ def layer2_blind_panel(router: AgentRouter, code: str) -> list[dict[str, Any]]:
         (
             1,
             "Geometry & Math Auditor",
-            "Audit bounding-box scaling, bottom-center pivot, length-axis detection for underbody kit, and triangle decimation math.",
+            "Audit glTF parent-transform preservation, bounding-box scaling, bottom-center pivot, measured floor-Z underbody kit, low-poly UCX hull, and decimation math.",
         ),
         (
             5,
             "Blender 3.x/4.x API Auditor",
-            "Audit bpy/bmesh API calls for compatibility across Blender 3.6, 4.0, and 4.2 headless mode (no GUI/OpenGL crashes, valid FBX/GLB/WebP kwargs).",
+            "Audit bpy/bmesh API calls for compatibility across Blender 3.6, 4.0, and 4.2 headless mode (no GUI/OpenGL crashes, safe FBX/GLB/WebP/Draco fallback).",
         ),
         (
             13,
             "Crash & Edge-Case Auditor",
-            "Find hidden runtime crashes: empty meshes, missing materials, Cycles CPU headless failures, file-path or export bugs.",
+            "Find hidden runtime crashes: empty meshes, hidden glTF nodes, missing materials, Cycles CPU headless failures, or file-path bugs.",
         ),
     ]
 
@@ -95,11 +95,12 @@ Script:
 {code}
 """
         try:
-            res, meta = router.call_json(agent_id, sys_prompt, user_prompt, max_tokens=1600, temperature=0.1)
+            res, meta = router.call_json(agent_id, sys_prompt, user_prompt, max_tokens=2400, temperature=0.1)
             verdict = str(res.get("verdict", "PASS")).upper()
             blocking = res.get("blocking_issues") or []
             reviews.append(
                 {
+                    "agent_id": agent_id,
                     "role": role_title,
                     "agent": meta,
                     "verdict": "FAIL" if (verdict == "FAIL" or blocking) else "PASS",
@@ -110,6 +111,7 @@ Script:
         except RouterError as exc:
             reviews.append(
                 {
+                    "agent_id": agent_id,
                     "role": role_title,
                     "agent": {"agent_id": agent_id, "model": "error"},
                     "verdict": "WARN",
@@ -119,6 +121,63 @@ Script:
             )
         time.sleep(2.0)
     return reviews
+
+
+def layer3_dissent_crossexam(
+    router: AgentRouter,
+    code: str,
+    reviews: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """If ANY reviewer voted FAIL while others voted PASS, force opposing reviewers to verify the dissenter's exact claims."""
+    dissenters = [r for r in reviews if r["verdict"] == "FAIL"]
+    passers = [r for r in reviews if r["verdict"] == "PASS"]
+    if not dissenters or not passers:
+        return []
+
+    claims = [
+        {"raised_by": d["role"], "blocking_issues": d["blocking_issues"], "notes": d["notes"]}
+        for d in dissenters
+    ]
+    debate: list[dict[str, Any]] = []
+    for p in passers:
+        sys_prompt = (
+            "You previously passed this script, but a dissenting peer raised specific bug claims. "
+            "Re-inspect those exact lines objectively. If the dissenter is right, CONCEDE; if they misread the code, REBUT with exact proof."
+        )
+        user_prompt = f"""
+Dissenting Claims to Audit:
+{json.dumps(claims, indent=2)}
+
+Return JSON:
+{{
+  "stance": "CONCEDE" or "REBUT",
+  "proof": "2-sentence technical verification citing the exact function/behavior"
+}}
+
+Script:
+{code}
+"""
+        try:
+            res, meta = router.call_json(p["agent_id"], sys_prompt, user_prompt, max_tokens=1800, temperature=0.1)
+            debate.append(
+                {
+                    "reviewer": p["role"],
+                    "agent": meta,
+                    "stance": str(res.get("stance", "REBUT")).upper(),
+                    "proof": str(res.get("proof", ""))[:260],
+                }
+            )
+        except RouterError as exc:
+            debate.append(
+                {
+                    "reviewer": p["role"],
+                    "agent": {"agent_id": p["agent_id"], "model": "error"},
+                    "stance": "WARN",
+                    "proof": f"cross-exam error: {exc}",
+                }
+            )
+        time.sleep(2.0)
+    return debate
 
 
 def layer4_real_blender_dryrun(script_path: Path) -> dict[str, Any]:
@@ -140,7 +199,7 @@ def layer4_real_blender_dryrun(script_path: Path) -> dict[str, Any]:
         "--part-id",
         "dryrun_car",
         "--target-tris",
-        "42000",
+        "450",
         "--target-size",
         "4.55",
     ]
@@ -153,28 +212,46 @@ def layer4_real_blender_dryrun(script_path: Path) -> dict[str, Any]:
     elapsed = round(time.monotonic() - started, 2)
     stats_path = tmp_dir / "dryrun_car_stats.json"
     if proc.returncode != 0 or not stats_path.is_file():
-        tail = "\n".join((proc.stderr or proc.stdout).splitlines()[-20:])
+        tail = "\n".join((proc.stderr or proc.stdout).splitlines()[-25:])
+        shutil.rmtree(tmp_dir, ignore_errors=True)
         return {
             "pass": False,
             "elapsed_s": elapsed,
-            "error": f"Blender exit={proc.returncode}: {tail[:500]}",
+            "error": f"Blender exit={proc.returncode}: {tail[:600]}",
             "stats": {},
         }
 
     stats = json.loads(stats_path.read_text(encoding="utf-8"))
-    required_exports = ("blend", "fbx", "glb", "webp_glb")
-    missing = [k for k in required_exports if k not in stats.get("exports", {}) or stats["exports"][k]["bytes"] < 100]
+    failures: list[str] = []
+
+    for fmt in ("blend", "fbx", "glb", "webp_glb"):
+        if fmt not in stats.get("exports", {}) or stats["exports"][fmt]["bytes"] < 100:
+            failures.append(f"missing_or_empty_{fmt}")
+
+    if stats.get("hero_tris", 999999) >= stats.get("raw_tris", 0):
+        failures.append(f"decimation_did_not_reduce ({stats.get('raw_tris')} -> {stats.get('hero_tris')})")
+
+    dims = stats.get("dimensions_m") or {}
+    max_xy = max(float(dims.get("x", 0)), float(dims.get("y", 0)))
+    if not (4.45 <= max_xy <= 4.65):
+        failures.append(f"scale_out_of_tolerance ({max_xy}m != 4.55m)")
+
+    if stats.get("underbody_tris", 0) <= 0:
+        failures.append("underbody_geometry_missing")
+
+    ucx_tris = int(stats.get("ucx_tris", 0))
+    if not (4 <= ucx_tris <= 350):
+        failures.append(f"ucx_tris_out_of_bounds ({ucx_tris})")
+
     underbody_render = tmp_dir / "renders" / "dryrun_car_underbody.png"
     if not underbody_render.is_file() or underbody_render.stat().st_size < 500:
-        missing.append("underbody_render_png")
-    if stats.get("underbody_tris", 0) <= 0:
-        missing.append("underbody_geometry")
+        failures.append("underbody_render_png_missing")
 
     shutil.rmtree(tmp_dir, ignore_errors=True)
     return {
-        "pass": len(missing) == 0,
+        "pass": len(failures) == 0,
         "elapsed_s": elapsed,
-        "missing": missing,
+        "failures": failures,
         "stats": stats,
     }
 
@@ -183,9 +260,12 @@ def layer5_leader_decision(
     router: AgentRouter,
     l1: dict[str, Any],
     reviews: list[dict[str, Any]],
+    debate: list[dict[str, Any]],
     l4: dict[str, Any],
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     dissenters = [r for r in reviews if r["verdict"] == "FAIL"]
+    conceded = any(d["stance"] == "CONCEDE" for d in debate)
+
     if not l1["pass"] or not l4["pass"]:
         return {
             "decision": "REJECT",
@@ -193,26 +273,36 @@ def layer5_leader_decision(
             "reason": "Failed deterministic Layer 1 static guard or Layer 4 real Headless Blender dry-run.",
         }, {"agent_id": 0, "name": "deterministic_gate", "model": "machine_truth"}
 
+    if conceded:
+        return {
+            "decision": "REJECT",
+            "minority_veto_triggered": True,
+            "reason": "Minority veto upheld: peer reviewer CONCEDED a real bug during Layer 3 cross-examination.",
+        }, {"agent_id": 0, "name": "minority_veto_gate", "model": "council_consensus"}
+
     sys_prompt = (
         "You are Agent #3, the Final Verification Leader. "
-        "Synthesize all 3 blind reviews, evaluate any minority veto objectively against the REAL Headless Blender dry-run proof, "
-        "and decide APPROVE or REJECT before Kaggle GPU execution."
+        "Synthesize all 3 blind reviews, Layer 3 dissent cross-examination, and Layer 4 REAL Headless Blender dry-run proof "
+        "to decide APPROVE or REJECT before Kaggle GPU execution."
     )
     user_prompt = f"""
-Layer 1 Static Guard (no Voxel Remesh, valid AST):
+Layer 1 Static Guard (AST + No-Voxel):
 {json.dumps(l1, indent=2)}
 
-Layer 2 & 3 Blind Panel Reviews (Minority Veto count: {len(dissenters)}):
+Layer 2 Blind Panel Reviews (Minority Veto count: {len(dissenters)}):
 {json.dumps(reviews, indent=2)}
 
-Layer 4 REAL Headless Blender Machine Dry-Run Proof (actual execution):
+Layer 3 Dissent Cross-Examination:
+{json.dumps(debate, indent=2)}
+
+Layer 4 REAL Headless Blender Machine Dry-Run Proof (decimation, scale, underbody, UCX, 4 exports, 5 renders):
 {json.dumps(l4, indent=2)}
 
 Rules:
-- If a dissenting reviewer raised a real bug that Layer 4 dry-run did NOT exercise (e.g. real GLB import path bug or scale bug), REJECT and explain why.
-- If Layer 4 real machine execution disproves a false alarm from a reviewer, explain why and APPROVE.
+- If a dissenter proved a genuine bug in a code path Layer 4 did NOT test (e.g. real glTF import), REJECT.
+- If Layer 4 real execution + Layer 3 rebuttal disproved a false alarm, APPROVE.
 
-Return JSON with this exact schema:
+Return JSON:
 {{
   "decision": "APPROVE" or "REJECT",
   "minority_veto_triggered": true or false,
@@ -220,12 +310,11 @@ Return JSON with this exact schema:
 }}
 """
     try:
-        verdict, meta = router.call_json(3, sys_prompt, user_prompt, max_tokens=1200, temperature=0.1)
+        verdict, meta = router.call_json(3, sys_prompt, user_prompt, max_tokens=1800, temperature=0.1)
         decision = str(verdict.get("decision", "APPROVE")).upper()
         verdict["decision"] = "APPROVE" if decision == "APPROVE" else "REJECT"
         return verdict, meta
     except RouterError as exc:
-        # Machine truth passed; only fail if a minority reviewer flagged a concrete issue
         return {
             "decision": "REJECT" if dissenters else "APPROVE",
             "minority_veto_triggered": bool(dissenters),
@@ -239,11 +328,12 @@ def write_github_summary(report: dict[str, Any]) -> None:
         return
     leader = report["layer5_leader"]
     l4 = report["layer4_dryrun"]
+    st = l4.get("stats") or {}
     lines = [
         f"## 5-Layer Code Verification Council — **{leader['decision']}**",
         "",
-        f"- **Layer 1 (Static & No-Voxel Guard):** `{'PASS' if report['layer1_static']['pass'] else 'FAIL'}`",
-        f"- **Layer 4 (Real Headless Blender Dry-Run):** `{'PASS' if l4['pass'] else 'FAIL'}` ({l4.get('elapsed_s', '?')}s, Blender `{l4.get('stats', {}).get('blender_version', 'n/a')}`)",
+        f"- **Layer 1 (Static AST & No-Voxel Guard):** `{'PASS' if report['layer1_static']['pass'] else 'FAIL'}`",
+        f"- **Layer 4 (Real Headless Blender Dry-Run):** `{'PASS' if l4['pass'] else 'FAIL'}` ({l4.get('elapsed_s', '?')}s, Blender `{st.get('blender_version', 'n/a')}`, decimation `{st.get('raw_tris', '?')}->{st.get('hero_tris', '?')}`, webp mode `{st.get('webp_export_mode', 'n/a')}`)",
         f"- **Layer 5 Leader (#{report['leader_agent']['agent_id']} `{report['leader_agent']['model']}`):** **{leader['decision']}** — {leader['reason']}",
         "",
         "| Reviewer Role | Agent | Verdict | Notes |",
@@ -253,6 +343,10 @@ def write_github_summary(report: dict[str, Any]) -> None:
         lines.append(
             f"| {r['role']} | #{r['agent']['agent_id']} `{r['agent']['model']}` | **{r['verdict']}** | {str(r['notes']).replace('|', '/')} |"
         )
+    if report.get("layer3_debate"):
+        lines.extend(["", "### Layer 3 Dissent Cross-Examination"])
+        for d in report["layer3_debate"]:
+            lines.append(f"- **{d['reviewer']}** (`{d['stance']}`): {d['proof']}")
     with open(path, "a", encoding="utf-8") as fh:
         fh.write("\n".join(lines) + "\n")
 
@@ -270,25 +364,34 @@ def main() -> int:
     l1 = layer1_static_guard(args.target)
     print(json.dumps(l1, indent=2), flush=True)
 
-    print("\n=== Layer 2 & 3: Blind 3-Agent Review Panel ===", flush=True)
+    print("\n=== Layer 2: Blind 3-Agent Review Panel ===", flush=True)
     reviews = layer2_blind_panel(router, code)
     for r in reviews:
         print(f"  - {r['role']} (#{r['agent']['agent_id']}): {r['verdict']} | {r['notes']}", flush=True)
+
+    print("\n=== Layer 3: Minority Veto Cross-Examination ===", flush=True)
+    debate = layer3_dissent_crossexam(router, code, reviews)
+    if not debate:
+        print("  - Unanimous panel (no dissent cross-examination needed).", flush=True)
+    else:
+        for d in debate:
+            print(f"  - {d['reviewer']}: {d['stance']} | {d['proof']}", flush=True)
 
     print("\n=== Layer 4: Real Headless Blender Machine Dry-Run ===", flush=True)
     l4 = layer4_real_blender_dryrun(args.target)
     print(f"  - Dry-run PASS={l4['pass']} ({l4.get('elapsed_s', '?')}s)", flush=True)
     if not l4["pass"]:
-        print(f"  - Error/Missing: {l4.get('error') or l4.get('missing')}", flush=True)
+        print(f"  - Error/Failures: {l4.get('error') or l4.get('failures')}", flush=True)
 
     print("\n=== Layer 5: Leader Final Decision ===", flush=True)
-    leader, leader_agent = layer5_leader_decision(router, l1, reviews, l4)
+    leader, leader_agent = layer5_leader_decision(router, l1, reviews, debate, l4)
     print(f"  - DECISION: {leader['decision']} | {leader['reason']}", flush=True)
 
     report = {
         "target": str(args.target),
         "layer1_static": l1,
         "layer2_reviews": reviews,
+        "layer3_debate": debate,
         "layer4_dryrun": l4,
         "layer5_leader": leader,
         "leader_agent": leader_agent,

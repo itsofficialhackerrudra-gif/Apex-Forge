@@ -1,0 +1,460 @@
+#!/usr/bin/env python3
+"""Apex-Forge Stage 2 Headless Blender Processor (Blender 3.x & 4.x safe).
+
+Zero Voxel Remesh. Uses UV-preserving Collapse Decimation, Weighted Normals,
+procedural underbody kit for vehicles, UCX_ collision hull, 5 CPU Cycles renders,
+and 4-format export (.blend, .fbx, .glb, _webp.glb).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import sys
+from pathlib import Path
+
+import bmesh
+import bpy
+from mathutils import Vector
+
+
+def parse_args() -> argparse.Namespace:
+    argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
+    parser = argparse.ArgumentParser(description="Clean, assemble and export 3D asset in Blender.")
+    parser.add_argument("--input", type=Path, default=None, help="Input raw GLB path")
+    parser.add_argument("--out-dir", type=Path, required=True, help="Output directory")
+    parser.add_argument("--part-id", default="hero_vehicle", help="Part identifier")
+    parser.add_argument("--target-tris", type=int, default=42000, help="Target triangle budget")
+    parser.add_argument("--target-size", type=float, default=4.55, help="Target max XY length in meters")
+    parser.add_argument("--add-underbody", action="store_true", help="Attach procedural underbody kit")
+    parser.add_argument("--render-size", type=int, default=640, help="Render width/height in pixels")
+    parser.add_argument("--dry-run", action="store_true", help="Run full pipeline on a dummy car mesh")
+    return parser.parse_args(argv)
+
+
+def clear_scene() -> None:
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+
+
+def count_tris(obj: bpy.types.Object) -> int:
+    if obj.type != "MESH" or not obj.data:
+        return 0
+    return sum(max(1, len(p.vertices) - 2) for p in obj.data.polygons)
+
+
+def world_bbox(obj: bpy.types.Object) -> tuple[Vector, Vector]:
+    bpy.context.view_layer.update()
+    corners = [obj.matrix_world @ Vector(corner) for corner in obj.bound_box]
+    xs = [c.x for c in corners]
+    ys = [c.y for c in corners]
+    zs = [c.z for c in corners]
+    return Vector((min(xs), min(ys), min(zs))), Vector((max(xs), max(ys), max(zs)))
+
+
+def create_dummy_car_mesh() -> bpy.types.Object:
+    mesh = bpy.data.meshes.new("DummyCarMesh")
+    obj = bpy.data.objects.new("SM_dummy_vehicle", mesh)
+    bpy.context.collection.objects.link(obj)
+    bm = bmesh.new()
+    bmesh.ops.create_cube(bm, size=1.0)
+    bmesh.ops.scale(bm, vec=(4.5, 1.95, 0.72), verts=bm.verts)
+    bmesh.ops.translate(bm, vec=(0.0, 0.0, 0.52), verts=bm.verts)
+    bmesh.ops.subdivide_edges(bm, edges=bm.edges[:], cuts=4, use_grid_fill=True)
+    bm.to_mesh(mesh)
+    bm.free()
+
+    mat = bpy.data.materials.new(name="MidnightBlueTest")
+    mat.use_nodes = True
+    bsdf = mat.node_tree.nodes.get("Principled BSDF")
+    if bsdf:
+        bsdf.inputs["Base Color"].default_value = (0.04, 0.11, 0.28, 1.0)
+        if "Metallic" in bsdf.inputs:
+            bsdf.inputs["Metallic"].default_value = 0.75
+        if "Roughness" in bsdf.inputs:
+            bsdf.inputs["Roughness"].default_value = 0.28
+    mesh.materials.append(mat)
+    return obj
+
+
+def import_and_merge_glb(in_path: Path, part_id: str) -> bpy.types.Object:
+    bpy.ops.import_scene.gltf(filepath=str(in_path))
+    meshes = [o for o in bpy.context.scene.objects if o.type == "MESH"]
+    if not meshes:
+        raise RuntimeError(f"No mesh objects found in {in_path}")
+
+    bpy.ops.object.select_all(action="DESELECT")
+    for obj in meshes:
+        obj.select_set(True)
+    bpy.context.view_layer.objects.active = meshes[0]
+    if len(meshes) > 1:
+        bpy.ops.object.join()
+
+    hero = bpy.context.view_layer.objects.active
+    hero.name = f"SM_{part_id}"
+    hero.parent = None
+    for obj in list(bpy.context.scene.objects):
+        if obj != hero:
+            bpy.data.objects.remove(obj, do_unlink=True)
+    return hero
+
+
+def normalize_scale_and_pivot(obj: bpy.types.Object, target_size: float) -> tuple[Vector, Vector]:
+    bpy.ops.object.select_all(action="DESELECT")
+    obj.select_set(True)
+    bpy.context.view_layer.objects.active = obj
+    bpy.ops.object.transform_apply(location=False, rotation=True, scale=True)
+
+    bmin, bmax = world_bbox(obj)
+    dims = bmax - bmin
+    max_xy = max(dims.x, dims.y, 1e-4)
+    scale_factor = target_size / max_xy
+    obj.scale = (scale_factor, scale_factor, scale_factor)
+    bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+
+    bmin, bmax = world_bbox(obj)
+    center_x = (bmin.x + bmax.x) * 0.5
+    center_y = (bmin.y + bmax.y) * 0.5
+    obj.location = (-center_x, -center_y, -bmin.z)
+    bpy.ops.object.transform_apply(location=True, rotation=False, scale=False)
+    return world_bbox(obj)
+
+
+def decimate_uv_safe(obj: bpy.types.Object, target_tris: int) -> tuple[int, int]:
+    before = count_tris(obj)
+    if before <= target_tris or target_tris < 200:
+        return before, before
+
+    ratio = max(0.04, min(0.99, target_tris / float(before)))
+    bpy.ops.object.select_all(action="DESELECT")
+    obj.select_set(True)
+    bpy.context.view_layer.objects.active = obj
+
+    mod = obj.modifiers.new(name="UVSafeCollapse", type="DECIMATE")
+    mod.decimate_type = "COLLAPSE"
+    mod.ratio = ratio
+    mod.use_collapse_triangulate = True
+    bpy.ops.object.modifier_apply(modifier=mod.name)
+    return before, count_tris(obj)
+
+
+def apply_sharp_weighted_normals(obj: bpy.types.Object, angle_deg: float = 35.0) -> None:
+    mesh = obj.data
+    angle_rad = math.radians(angle_deg)
+    bm = bmesh.new()
+    bm.from_mesh(mesh)
+    bm.edges.ensure_lookup_table()
+    for edge in bm.edges:
+        if len(edge.link_faces) == 2:
+            if edge.calc_face_angle(0.0) >= angle_rad:
+                edge.smooth = False
+            else:
+                edge.smooth = True
+    for face in bm.faces:
+        face.smooth = True
+    bm.to_mesh(mesh)
+    bm.free()
+
+    if hasattr(mesh, "use_auto_smooth"):
+        mesh.use_auto_smooth = True
+        if hasattr(mesh, "auto_smooth_angle"):
+            mesh.auto_smooth_angle = angle_rad
+
+    bpy.ops.object.select_all(action="DESELECT")
+    obj.select_set(True)
+    bpy.context.view_layer.objects.active = obj
+    wn = obj.modifiers.new(name="AutoWeightedNormal", type="WEIGHTED_NORMAL")
+    wn.keep_sharp = True
+    try:
+        bpy.ops.object.modifier_apply(modifier=wn.name)
+    except RuntimeError:
+        obj.modifiers.remove(wn)
+
+
+def make_underbody_material() -> bpy.types.Material:
+    mat = bpy.data.materials.new(name="M_Underbody_Steel")
+    mat.use_nodes = True
+    bsdf = mat.node_tree.nodes.get("Principled BSDF")
+    if bsdf:
+        bsdf.inputs["Base Color"].default_value = (0.055, 0.058, 0.064, 1.0)
+        if "Metallic" in bsdf.inputs:
+            bsdf.inputs["Metallic"].default_value = 0.72
+        if "Roughness" in bsdf.inputs:
+            bsdf.inputs["Roughness"].default_value = 0.48
+    return mat
+
+
+def add_box_to_bm(bm: bmesh.types.BMesh, center: tuple[float, float, float], size: tuple[float, float, float]) -> None:
+    ret = bmesh.ops.create_cube(bm, size=1.0)
+    verts = ret["verts"]
+    bmesh.ops.scale(bm, vec=size, verts=verts)
+    bmesh.ops.translate(bm, vec=center, verts=verts)
+
+
+def add_underbody_kit(hero: bpy.types.Object, part_id: str) -> bpy.types.Object:
+    bmin, bmax = world_bbox(hero)
+    dims = bmax - bmin
+    long_x = dims.x >= dims.y
+    length = dims.x if long_x else dims.y
+    width = dims.y if long_x else dims.x
+    height = dims.z
+    z_base = bmin.z + max(0.09, height * 0.11)
+
+    def pt(l_pos: float, w_pos: float, z_pos: float) -> tuple[float, float, float]:
+        return (l_pos, w_pos, z_pos) if long_x else (w_pos, l_pos, z_pos)
+
+    def sz(l_len: float, w_len: float, z_len: float) -> tuple[float, float, float]:
+        return (l_len, w_len, z_len) if long_x else (w_len, l_len, z_len)
+
+    bm = bmesh.new()
+    # Floor pan spine & twin frame rails
+    add_box_to_bm(bm, pt(0.0, 0.0, z_base + 0.04), sz(length * 0.68, width * 0.56, 0.04))
+    for side in (-1.0, 1.0):
+        add_box_to_bm(bm, pt(0.0, side * width * 0.24, z_base + 0.01), sz(length * 0.72, 0.075, 0.055))
+        # Dual exhaust pipes & rear mufflers
+        add_box_to_bm(bm, pt(-length * 0.05, side * width * 0.12, z_base - 0.015), sz(length * 0.68, 0.048, 0.045))
+        add_box_to_bm(bm, pt(-length * 0.31, side * width * 0.14, z_base - 0.01), sz(length * 0.14, 0.13, 0.09))
+        # Brake & fuel lines running along inner rails
+        add_box_to_bm(bm, pt(0.0, side * width * 0.19, z_base - 0.008), sz(length * 0.64, 0.014, 0.014))
+
+    # Front & rear axles, differentials, and suspension control arms
+    for axle_pos in (length * 0.28, -length * 0.28):
+        add_box_to_bm(bm, pt(axle_pos, 0.0, z_base + 0.02), sz(0.07, width * 0.66, 0.065))
+        add_box_to_bm(bm, pt(axle_pos, 0.0, z_base + 0.02), sz(0.18, 0.18, 0.11))
+        for side in (-1.0, 1.0):
+            add_box_to_bm(bm, pt(axle_pos + 0.08, side * width * 0.25, z_base + 0.01), sz(0.05, width * 0.18, 0.035))
+            add_box_to_bm(bm, pt(axle_pos - 0.08, side * width * 0.25, z_base + 0.01), sz(0.05, width * 0.18, 0.035))
+
+    # Under-tray aerodynamic ribs & rear diffuser strakes
+    for rib_i in range(-2, 3):
+        add_box_to_bm(bm, pt(-length * 0.36, rib_i * width * 0.11, z_base - 0.02), sz(length * 0.12, 0.018, 0.055))
+
+    mesh = bpy.data.meshes.new(f"SM_{part_id}_underbody_mesh")
+    bm.to_mesh(mesh)
+    bm.free()
+
+    under_obj = bpy.data.objects.new(f"SM_{part_id}_underbody", mesh)
+    bpy.context.collection.objects.link(under_obj)
+    mesh.materials.append(make_underbody_material())
+    apply_sharp_weighted_normals(under_obj, angle_deg=35.0)
+    return under_obj
+
+
+def create_ucx_collision(hero: bpy.types.Object, part_id: str) -> bpy.types.Object:
+    bm = bmesh.new()
+    bm.from_mesh(hero.data)
+    res = bmesh.ops.convex_hull(bm, input=bm.verts[:])
+    geom_keep = set(res["geom"])
+    delete_verts = [v for v in bm.verts if v not in geom_keep]
+    if delete_verts:
+        bmesh.ops.delete(bm, geom=delete_verts, context="VERTS")
+    mesh = bpy.data.meshes.new(f"UCX_SM_{part_id}_mesh")
+    bm.to_mesh(mesh)
+    bm.free()
+
+    ucx = bpy.data.objects.new(f"UCX_SM_{part_id}", mesh)
+    bpy.context.collection.objects.link(ucx)
+    ucx.hide_render = True
+    return ucx
+
+
+def export_all_formats(
+    out_dir: Path,
+    part_id: str,
+    visual_objs: list[bpy.types.Object],
+    ucx_obj: bpy.types.Object,
+) -> dict[str, str]:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    paths: dict[str, str] = {}
+
+    try:
+        bpy.ops.file.pack_all()
+    except RuntimeError:
+        pass
+
+    blend_path = out_dir / f"{part_id}.blend"
+    bpy.ops.wm.save_as_mainfile(filepath=str(blend_path))
+    paths["blend"] = blend_path.name
+
+    # FBX includes visual meshes + UCX collision for UE5/Unity
+    bpy.ops.object.select_all(action="DESELECT")
+    for obj in [*visual_objs, ucx_obj]:
+        obj.select_set(True)
+    bpy.context.view_layer.objects.active = visual_objs[0]
+    fbx_path = out_dir / f"{part_id}.fbx"
+    bpy.ops.export_scene.fbx(
+        filepath=str(fbx_path),
+        use_selection=True,
+        path_mode="COPY",
+        embed_textures=True,
+    )
+    paths["fbx"] = fbx_path.name
+
+    # Standard GLB (visual meshes only)
+    bpy.ops.object.select_all(action="DESELECT")
+    for obj in visual_objs:
+        obj.select_set(True)
+    glb_path = out_dir / f"{part_id}.glb"
+    bpy.ops.export_scene.gltf(
+        filepath=str(glb_path),
+        export_format="GLB",
+        use_selection=True,
+    )
+    paths["glb"] = glb_path.name
+
+    # WebP + Draco compressed GLB
+    webp_path = out_dir / f"{part_id}_webp.glb"
+    try:
+        bpy.ops.export_scene.gltf(
+            filepath=str(webp_path),
+            export_format="GLB",
+            use_selection=True,
+            export_image_format="WEBP",
+            export_draco_mesh_compression_enable=True,
+            export_draco_mesh_compression_level=6,
+        )
+    except TypeError:
+        bpy.ops.export_scene.gltf(
+            filepath=str(webp_path),
+            export_format="GLB",
+            use_selection=True,
+            export_draco_mesh_compression_enable=True,
+        )
+    paths["webp_glb"] = webp_path.name
+    return paths
+
+
+def render_inspection_views(
+    out_dir: Path,
+    part_id: str,
+    hero: bpy.types.Object,
+    render_size: int,
+) -> list[str]:
+    renders_dir = out_dir / "renders"
+    renders_dir.mkdir(parents=True, exist_ok=True)
+
+    scene = bpy.context.scene
+    scene.render.engine = "CYCLES"
+    scene.cycles.device = "CPU"
+    scene.cycles.samples = 16
+    scene.render.resolution_x = render_size
+    scene.render.resolution_y = render_size
+    scene.render.image_settings.file_format = "PNG"
+
+    world = bpy.data.worlds.new("StudioWorld")
+    scene.world = world
+    world.use_nodes = True
+    bg = world.node_tree.nodes.get("Background")
+    if bg:
+        bg.inputs[0].default_value = (0.92, 0.93, 0.95, 1.0)
+        bg.inputs[1].default_value = 1.2
+
+    bmin, bmax = world_bbox(hero)
+    center = (bmin + bmax) * 0.5
+    radius = max((bmax - bmin).length * 0.65, 0.5)
+
+    for idx, pos in enumerate(
+        (
+            (radius * 1.8, -radius * 1.8, radius * 1.6),
+            (-radius * 1.6, radius * 1.6, radius * 1.2),
+            (0.0, 0.0, -radius * 1.8),
+        )
+    ):
+        ldata = bpy.data.lights.new(name=f"Light_{idx}", type="AREA")
+        ldata.energy = 120.0 * (radius ** 2)
+        ldata.size = radius * 1.2
+        lobj = bpy.data.objects.new(name=f"Light_{idx}", object_data=ldata)
+        bpy.context.collection.objects.link(lobj)
+        lobj.location = center + Vector(pos)
+        direction = center - lobj.location
+        lobj.rotation_euler = direction.to_track_quat("-Z", "Y").to_euler()
+
+    cam_data = bpy.data.cameras.new("InspectCam")
+    cam_data.lens = 45.0
+    cam_obj = bpy.data.objects.new("InspectCam", cam_data)
+    bpy.context.collection.objects.link(cam_obj)
+    scene.camera = cam_obj
+
+    views = [
+        ("front_3q", Vector((radius * 1.75, -radius * 1.75, radius * 0.72))),
+        ("rear_3q", Vector((-radius * 1.75, radius * 1.75, radius * 0.72))),
+        ("side", Vector((0.0, -radius * 2.25, radius * 0.25))),
+        ("top", Vector((0.0, -0.01, radius * 2.35))),
+        ("underbody", Vector((radius * 0.65, -radius * 0.65, -radius * 1.75))),
+    ]
+
+    rendered: list[str] = []
+    for label, offset in views:
+        cam_obj.location = center + offset
+        direction = center - cam_obj.location
+        cam_obj.rotation_euler = direction.to_track_quat("-Z", "Y").to_euler()
+        filepath = renders_dir / f"{part_id}_{label}.png"
+        scene.render.filepath = str(filepath)
+        bpy.ops.render.render(write_still=True)
+        rendered.append(f"renders/{filepath.name}")
+    return rendered
+
+
+def main() -> int:
+    args = parse_args()
+    clear_scene()
+
+    if args.dry_run:
+        hero = create_dummy_car_mesh()
+        add_underbody = True
+        render_size = 256
+    else:
+        if args.input is None or not args.input.is_file():
+            raise FileNotFoundError(f"Input GLB not found: {args.input}")
+        hero = import_and_merge_glb(args.input, args.part_id)
+        add_underbody = args.add_underbody
+        render_size = args.render_size
+
+    normalize_scale_and_pivot(hero, args.target_size)
+    raw_tris, final_hero_tris = decimate_uv_safe(hero, args.target_tris)
+    apply_sharp_weighted_normals(hero, angle_deg=35.0)
+
+    visual_objs = [hero]
+    underbody_tris = 0
+    if add_underbody:
+        under_obj = add_underbody_kit(hero, args.part_id)
+        visual_objs.append(under_obj)
+        underbody_tris = count_tris(under_obj)
+
+    ucx_obj = create_ucx_collision(hero, args.part_id)
+    exports = export_all_formats(args.out_dir, args.part_id, visual_objs, ucx_obj)
+    renders = render_inspection_views(args.out_dir, args.part_id, hero, render_size)
+
+    bmin, bmax = world_bbox(hero)
+    dims = bmax - bmin
+    stats = {
+        "part_id": args.part_id,
+        "blender_version": bpy.app.version_string,
+        "dry_run": args.dry_run,
+        "raw_tris": raw_tris,
+        "hero_tris": final_hero_tris,
+        "underbody_tris": underbody_tris,
+        "total_visual_tris": final_hero_tris + underbody_tris,
+        "ucx_tris": count_tris(ucx_obj),
+        "dimensions_m": {
+            "x": round(dims.x, 3),
+            "y": round(dims.y, 3),
+            "z": round(dims.z, 3),
+        },
+        "exports": {
+            k: {
+                "file": v,
+                "bytes": (args.out_dir / v).stat().st_size,
+            }
+            for k, v in exports.items()
+        },
+        "renders": renders,
+    }
+    stats_path = args.out_dir / f"{args.part_id}_stats.json"
+    stats_path.write_text(json.dumps(stats, indent=2), encoding="utf-8")
+    print(f"[BLENDER OK] {args.part_id}: {stats['total_visual_tris']} tris -> {list(exports.values())}", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -3,7 +3,7 @@
 
 Zero Voxel Remesh. Preserves glTF parent transforms, applies UV-preserving
 Collapse Decimation, Weighted Normals, measured-height procedural underbody kit,
-low-poly UCX_ collision hull, 5 CPU Cycles renders, and version-safe 4-format
+low-poly UCX_ collision hull, 5 CPU Cycles renders, and RNA-verified 4-format
 export (.blend, .fbx, .glb, _webp.glb).
 """
 
@@ -43,11 +43,17 @@ def ensure_addon(module_name: str) -> None:
         pass
 
 
+def get_op_rna_keys(op) -> set[str]:
+    try:
+        return set(op.get_rna_type().properties.keys())
+    except Exception:
+        return set()
+
+
 def filter_op_kwargs(op, kwargs: dict) -> dict:
     """Keep only keyword args supported by the active Blender version's operator RNA."""
-    try:
-        valid_keys = set(op.get_rna_type().properties.keys())
-    except Exception:
+    valid_keys = get_op_rna_keys(op)
+    if not valid_keys:
         return {"filepath": kwargs["filepath"]} if "filepath" in kwargs else {}
     return {k: v for k, v in kwargs.items() if k in valid_keys}
 
@@ -110,7 +116,7 @@ def create_dummy_car_mesh() -> bpy.types.Object:
 
 def import_and_merge_glb(in_path: Path, part_id: str) -> bpy.types.Object:
     ensure_addon("io_scene_gltf2")
-    bpy.ops.import_scene.gltf(filepath=str(in_path))
+    bpy.ops.import_scene.gltf(filepath=str(in_path.resolve()))
     bpy.context.view_layer.update()
 
     meshes = [o for o in bpy.context.scene.objects if o.type == "MESH" and o.data and len(o.data.polygons) > 0]
@@ -349,7 +355,7 @@ def export_all_formats(
     except Exception:
         pass
 
-    blend_path = out_dir / f"{part_id}.blend"
+    blend_path = (out_dir / f"{part_id}.blend").resolve()
     bpy.ops.wm.save_as_mainfile(filepath=str(blend_path))
     paths["blend"] = blend_path.name
 
@@ -358,9 +364,11 @@ def export_all_formats(
     for obj in [*visual_objs, ucx_obj]:
         obj.select_set(True)
     bpy.context.view_layer.objects.active = visual_objs[0]
-    fbx_path = out_dir / f"{part_id}.fbx"
+
+    fbx_path = (out_dir / f"{part_id}.fbx").resolve()
+    fbx_op = bpy.ops.export_scene.fbx
     fbx_kwargs = filter_op_kwargs(
-        bpy.ops.export_scene.fbx,
+        fbx_op,
         {
             "filepath": str(fbx_path),
             "use_selection": True,
@@ -369,11 +377,16 @@ def export_all_formats(
             "embed_textures": True,
         },
     )
-    print(f"[EXPORT] fbx kwargs -> {sorted(fbx_kwargs.keys())}", flush=True)
+    print(f"[EXPORT] fbx kwargs={sorted(fbx_kwargs.keys())}", flush=True)
     try:
-        bpy.ops.export_scene.fbx(**fbx_kwargs)
+        fbx_op(**fbx_kwargs)
     except Exception:
-        bpy.ops.export_scene.fbx(filepath=str(fbx_path))
+        fbx_op(filepath=str(fbx_path))
+
+    if not fbx_path.is_file() or fbx_path.stat().st_size < 100:
+        raise RuntimeError(
+            f"FBX export produced missing/empty file. Supported RNA keys: {sorted(get_op_rna_keys(fbx_op))}"
+        )
     paths["fbx"] = fbx_path.name
 
     # Unlink UCX collision before GLB exports so collision hull never leaks into visual GLB
@@ -385,24 +398,27 @@ def export_all_formats(
         obj.select_set(True)
     bpy.context.view_layer.objects.active = visual_objs[0]
 
-    glb_path = out_dir / f"{part_id}.glb"
+    gltf_op = bpy.ops.export_scene.gltf
+    glb_path = (out_dir / f"{part_id}.glb").resolve()
     glb_kwargs = filter_op_kwargs(
-        bpy.ops.export_scene.gltf,
+        gltf_op,
         {
             "filepath": str(glb_path),
             "export_format": "GLB",
             "use_selection": True,
         },
     )
-    bpy.ops.export_scene.gltf(**glb_kwargs)
+    gltf_op(**glb_kwargs)
+    if not glb_path.is_file() or glb_path.stat().st_size < 100:
+        raise RuntimeError(f"GLB export produced missing/empty file: {glb_path}")
     paths["glb"] = glb_path.name
 
-    # WebP + Draco compressed GLB with version-safe fallback ladder
-    webp_path = out_dir / f"{part_id}_webp.glb"
+    # WebP + Draco compressed GLB with RNA-verified fallback ladder
+    webp_path = (out_dir / f"{part_id}_webp.glb").resolve()
     webp_mode = "webp_draco"
     try:
         wd_kwargs = filter_op_kwargs(
-            bpy.ops.export_scene.gltf,
+            gltf_op,
             {
                 "filepath": str(webp_path),
                 "export_format": "GLB",
@@ -412,14 +428,14 @@ def export_all_formats(
                 "export_draco_mesh_compression_level": 6,
             },
         )
-        bpy.ops.export_scene.gltf(**wd_kwargs)
+        gltf_op(**wd_kwargs)
         if not webp_path.is_file() or webp_path.stat().st_size < 100:
             raise RuntimeError("empty webp+draco output")
     except Exception:
         webp_mode = "webp_only"
         try:
             wo_kwargs = filter_op_kwargs(
-                bpy.ops.export_scene.gltf,
+                gltf_op,
                 {
                     "filepath": str(webp_path),
                     "export_format": "GLB",
@@ -427,7 +443,7 @@ def export_all_formats(
                     "export_image_format": "WEBP",
                 },
             )
-            bpy.ops.export_scene.gltf(**wo_kwargs)
+            gltf_op(**wo_kwargs)
             if not webp_path.is_file() or webp_path.stat().st_size < 100:
                 raise RuntimeError("empty webp output")
         except Exception:
@@ -445,13 +461,17 @@ def render_inspection_views(
     render_size: int,
 ) -> list[str]:
     ensure_addon("cycles")
-    renders_dir = out_dir / "renders"
+    renders_dir = (out_dir / "renders").resolve()
     renders_dir.mkdir(parents=True, exist_ok=True)
 
     scene = bpy.context.scene
     scene.render.engine = "CYCLES"
     scene.cycles.device = "CPU"
     scene.cycles.samples = 16
+    if hasattr(scene.cycles, "use_denoising"):
+        scene.cycles.use_denoising = False
+    if hasattr(scene.cycles, "max_bounces"):
+        scene.cycles.max_bounces = 4
     scene.render.resolution_x = render_size
     scene.render.resolution_y = render_size
     scene.render.image_settings.file_format = "PNG"
@@ -503,7 +523,7 @@ def render_inspection_views(
         cam_obj.location = center + offset
         direction = center - cam_obj.location
         cam_obj.rotation_euler = direction.to_track_quat("-Z", "Y").to_euler()
-        filepath = renders_dir / f"{part_id}_{label}.png"
+        filepath = (renders_dir / f"{part_id}_{label}.png").resolve()
         scene.render.filepath = str(filepath)
         bpy.ops.render.render(write_still=True)
         rendered.append(f"renders/{filepath.name}")
@@ -512,6 +532,7 @@ def render_inspection_views(
 
 def main() -> int:
     args = parse_args()
+    out_dir = args.out_dir.resolve()
     print(f"[STAGE 1/6] Init Blender {bpy.app.version_string} (dry_run={args.dry_run})", flush=True)
     clear_scene()
 
@@ -542,10 +563,10 @@ def main() -> int:
     ucx_tris = count_tris(ucx_obj)
 
     print("[STAGE 4/6] Exporting 4 formats (.blend, .fbx, .glb, _webp.glb)", flush=True)
-    exports, webp_mode = export_all_formats(args.out_dir, args.part_id, visual_objs, ucx_obj)
+    exports, webp_mode = export_all_formats(out_dir, args.part_id, visual_objs, ucx_obj)
 
     print("[STAGE 5/6] Rendering 5 inspection views (CPU Cycles)", flush=True)
-    renders = render_inspection_views(args.out_dir, args.part_id, hero, render_size)
+    renders = render_inspection_views(out_dir, args.part_id, hero, render_size)
 
     print("[STAGE 6/6] Writing stats JSON", flush=True)
     bmin, bmax = world_bbox(hero)
@@ -568,13 +589,13 @@ def main() -> int:
         "exports": {
             k: {
                 "file": v,
-                "bytes": (args.out_dir / v).stat().st_size,
+                "bytes": (out_dir / v).stat().st_size,
             }
             for k, v in exports.items()
         },
         "renders": renders,
     }
-    stats_path = args.out_dir / f"{args.part_id}_stats.json"
+    stats_path = out_dir / f"{args.part_id}_stats.json"
     stats_path.write_text(json.dumps(stats, indent=2), encoding="utf-8")
     print(
         f"[BLENDER OK] {args.part_id}: {raw_tris}->{stats['total_visual_tris']} tris "

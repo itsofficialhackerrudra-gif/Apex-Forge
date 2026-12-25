@@ -2,8 +2,6 @@
 """Live-check all 15 agents in config/agents.json with diagnostics and GitHub Actions summary.
 
 Requirements: Python 3.9+ stdlib only (+ 'kaggle>=2.2' CLI for agent 15).
-Token-efficient: 1 minimal request per agent; fallback coverage is computed without extra calls.
-
 Exit codes: 0 all PASS, 1 at least one FAIL, 2 config/argument error.
 """
 
@@ -24,7 +22,7 @@ import uuid
 import zlib
 from pathlib import Path
 
-USER_AGENT = "asset-factory-verifier/2.1"
+USER_AGENT = "asset-factory-verifier/2.2"
 CF_GRAPHQL = "https://api.cloudflare.com/client/v4/graphql"
 OPENROUTER_KEY_URL = "https://openrouter.ai/api/v1/key"
 CF_DAILY_NEURONS = 10000
@@ -168,7 +166,8 @@ def bearer(env_name: str) -> dict:
 def test_png(size: int = 64) -> bytes:
     """Build a solid red PNG in memory so vision checks need no external file."""
     def chunk(tag: bytes, data: bytes) -> bytes:
-        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+        crc = zlib.crc32(tag + data) & 0xFFFFFFFF
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", crc)
 
     rows = b"".join(b"\x00" + b"\xff\x00\x00" * size for _ in range(size))
     header = struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0)
@@ -183,6 +182,26 @@ def test_png(size: int = 64) -> bytes:
 def rate_headers(headers: dict) -> str:
     found = [f"{k}={v}" for k, v in sorted(headers.items()) if "remaining" in k]
     return ", ".join(found)
+
+
+def extract_text(obj) -> str | None:
+    if isinstance(obj, str) and obj.strip():
+        return obj.strip()
+    if isinstance(obj, dict):
+        for key in ("answer", "response", "description", "text", "caption", "output", "content"):
+            val = obj.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+        choices = obj.get("choices")
+        if isinstance(choices, list) and choices:
+            first = choices[0]
+            if isinstance(first, dict):
+                msg = first.get("message")
+                if isinstance(msg, dict) and isinstance(msg.get("content"), str) and msg["content"].strip():
+                    return msg["content"].strip()
+                if isinstance(first.get("text"), str) and first["text"].strip():
+                    return first["text"].strip()
+    return None
 
 
 # ---------- Per-kind live checks: each returns (detail, quota) ----------
@@ -364,22 +383,11 @@ def check_moondream(agent: dict, model: str, timeout: int, check_vision: bool):
     }
     _, data = post_json(cloudflare_url(agent, model), bearer("CLOUDFLARE_API_TOKEN"), payload, timeout)
     res = cloudflare_result(data)
-    answer = None
-    if isinstance(res, str) and res.strip():
-        answer = res
-    elif isinstance(res, dict):
-        for key in ("answer", "response", "description", "text", "caption", "output"):
-            val = res.get(key)
-            if val:
-                answer = val
-                break
-        if not answer and isinstance(res.get("choices"), list) and res["choices"]:
-            msg = res["choices"][0].get("message") or {}
-            answer = msg.get("content") or res["choices"][0].get("text")
+    answer = extract_text(res)
     if not answer:
-        preview = json.dumps(res)[:200]
+        preview = json.dumps(res)[:220]
         raise CheckError(f"no answer in response (result={preview})")
-    return f"answer: {' '.join(str(answer).split())[:60]}", cloudflare_quota(timeout)
+    return f"answer: {' '.join(answer.split())[:60]}", cloudflare_quota(timeout)
 
 
 def check_cohere(agent: dict, model: str, timeout: int, check_vision: bool):

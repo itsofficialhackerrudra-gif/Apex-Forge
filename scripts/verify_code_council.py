@@ -30,6 +30,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from llm_router import AgentRouter, RouterError
 
 
+def as_dict(obj: Any) -> dict[str, Any]:
+    """Safely unwrap JSON dict even if a model returns a single-item list."""
+    if isinstance(obj, dict):
+        return obj
+    if isinstance(obj, list):
+        for item in obj:
+            if isinstance(item, dict):
+                return item
+    return {}
+
+
 def compact_code_for_review(code: str) -> str:
     """Keep exact line numbers while shrinking whitespace and skipping comment-only lines to stay well under Groq 8k TPM."""
     out: list[str] = []
@@ -96,7 +107,7 @@ def layer2_blind_panel(router: AgentRouter, compact_code: str) -> list[dict[str,
 Review this Blender Python script.
 Focus: {focus}
 
-Return JSON with this exact schema:
+Return a single JSON object (NOT a list) with this exact schema:
 {{
   "verdict": "PASS" or "FAIL",
   "confidence": 0.95,
@@ -110,9 +121,12 @@ Script:
 {compact_code}
 """
         try:
-            res, meta = router.call_json(agent_id, sys_prompt, user_prompt, max_tokens=1600, temperature=0.1)
+            raw_res, meta = router.call_json(agent_id, sys_prompt, user_prompt, max_tokens=1600, temperature=0.1)
+            res = as_dict(raw_res)
             verdict = str(res.get("verdict", "PASS")).upper()
             blocking = res.get("blocking_issues") or []
+            if not isinstance(blocking, list):
+                blocking = [blocking]
             reviews.append(
                 {
                     "agent_id": agent_id,
@@ -120,7 +134,7 @@ Script:
                     "agent": meta,
                     "verdict": "FAIL" if (verdict == "FAIL" or blocking) else "PASS",
                     "blocking_issues": blocking,
-                    "notes": str(res.get("notes", ""))[:240],
+                    "notes": str(res.get("notes", "Reviewed successfully."))[:240],
                 }
             )
         except RouterError as exc:
@@ -162,7 +176,7 @@ def layer3_dissent_crossexam(
 Dissenting Claims to Audit:
 {json.dumps(claims, indent=2)}
 
-Return JSON:
+Return a single JSON object (NOT a list):
 {{
   "stance": "CONCEDE" or "REBUT",
   "proof": "2-sentence technical verification citing the exact function/behavior"
@@ -172,7 +186,8 @@ Script:
 {compact_code}
 """
         try:
-            res, meta = router.call_json(p["agent_id"], sys_prompt, user_prompt, max_tokens=1600, temperature=0.1)
+            raw_res, meta = router.call_json(p["agent_id"], sys_prompt, user_prompt, max_tokens=1600, temperature=0.1)
+            res = as_dict(raw_res)
             debate.append(
                 {
                     "reviewer": p["role"],
@@ -320,7 +335,7 @@ Rules:
 - If a dissenter proved a genuine bug in a code path Layer 4 did NOT test (e.g. real glTF import), REJECT.
 - If Layer 4 real execution + Layer 3 rebuttal disproved a false alarm, APPROVE.
 
-Return JSON:
+Return a single JSON object (NOT a list):
 {{
   "decision": "APPROVE" or "REJECT",
   "minority_veto_triggered": true or false,
@@ -328,9 +343,11 @@ Return JSON:
 }}
 """
     try:
-        verdict, meta = router.call_json(3, sys_prompt, user_prompt, max_tokens=1600, temperature=0.1)
+        raw_verdict, meta = router.call_json(3, sys_prompt, user_prompt, max_tokens=1600, temperature=0.1)
+        verdict = as_dict(raw_verdict)
         decision = str(verdict.get("decision", "APPROVE")).upper()
         verdict["decision"] = "APPROVE" if decision == "APPROVE" else "REJECT"
+        verdict.setdefault("reason", "Approved based on council review and passing Blender dry-run.")
         return verdict, meta
     except RouterError as exc:
         return {

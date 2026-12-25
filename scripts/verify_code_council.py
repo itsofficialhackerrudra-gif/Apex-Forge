@@ -3,12 +3,12 @@
 
 Layers:
   1. Static AST & Rule Guard (syntax check + hard ban on Voxel Remesh / unguarded traps).
-  2. Blind 3-Agent Review Panel across 3 distinct providers:
-     - #5 Groq (Geometry & Math)
-     - #2 Google Gemini (Blender 3.x/4.x/5.x API)
-     - #13 OpenRouter Nemotron (Crash & Edge-Case)
+  2. Blind 3-Agent Review Panel across 3 truly distinct fast providers:
+     - #4 Groq (qwen/qwen3.8-27b) — Geometry & Math
+     - #2 Google (gemini-3.5-flash-lite) — Blender 3.x/4.x/5.x API
+     - #12 OpenRouter (nvidia/nemotron-3.5-lightning:free) — Crash & Edge-Case
   3. Minority Veto Cross-Examination (if any single agent dissents, peers must CONCEDE or REBUT with proof).
-  4. Real Machine Truth-Test (Headless Blender --python-exit-code 1 --dry-run testing decimation, scale, underbody, UCX, 4 exports, 5 renders).
+  4. Real Machine Truth-Test (Headless Blender --python-exit-code 1 --dry-run testing decimation, scale, underbody, UCX, 4 exports, and all 5 renders).
   5. Leader Final Verdict (#3 Groq gpt-oss-120b) synthesizes Layers 1-4 into APPROVE or REJECT.
 """
 
@@ -31,13 +31,14 @@ from llm_router import AgentRouter, RouterError
 
 
 def compact_code_for_review(code: str) -> str:
-    """Keep line numbers while dropping blank/comment-only lines to stay safely under Groq 8k TPM."""
+    """Keep exact line numbers while shrinking whitespace and skipping comment-only lines to stay well under Groq 8k TPM."""
     out: list[str] = []
     for idx, line in enumerate(code.splitlines(), start=1):
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
             continue
-        out.append(f"{idx}:{line}")
+        indent = (len(line) - len(line.lstrip(" "))) // 4
+        out.append(f"{idx}:{' ' * indent}{stripped}")
     return "\n".join(out)
 
 
@@ -69,17 +70,17 @@ def layer1_static_guard(script_path: Path) -> dict[str, Any]:
 def layer2_blind_panel(router: AgentRouter, compact_code: str) -> list[dict[str, Any]]:
     panel = [
         (
-            5,
+            4,
             "Geometry & Math Auditor",
             "Audit glTF parent-transform preservation, bounding-box scaling, bottom-center pivot, measured floor-Z underbody kit, low-poly UCX hull, and decimation math.",
         ),
         (
             2,
             "Blender 3.x/4.x/5.x API Auditor",
-            "Audit bpy/bmesh API calls for compatibility across Blender 3.6, 4.2, and 5.0 headless mode (node_tree safety, Cycles CPU, FBX/GLB/WebP/Draco fallbacks).",
+            "Audit bpy/bmesh API calls for compatibility across Blender 3.6, 4.2, and 5.0 headless mode (RNA-filtered FBX/GLB kwargs, node_tree safety, Cycles CPU).",
         ),
         (
-            13,
+            12,
             "Crash & Edge-Case Auditor",
             "Find hidden runtime crashes: empty meshes, hidden glTF nodes, missing materials, headless rendering failures, or file-path bugs.",
         ),
@@ -109,7 +110,7 @@ Script:
 {compact_code}
 """
         try:
-            res, meta = router.call_json(agent_id, sys_prompt, user_prompt, max_tokens=900, temperature=0.1)
+            res, meta = router.call_json(agent_id, sys_prompt, user_prompt, max_tokens=1600, temperature=0.1)
             verdict = str(res.get("verdict", "PASS")).upper()
             blocking = res.get("blocking_issues") or []
             reviews.append(
@@ -171,7 +172,7 @@ Script:
 {compact_code}
 """
         try:
-            res, meta = router.call_json(p["agent_id"], sys_prompt, user_prompt, max_tokens=900, temperature=0.1)
+            res, meta = router.call_json(p["agent_id"], sys_prompt, user_prompt, max_tokens=1600, temperature=0.1)
             debate.append(
                 {
                     "reviewer": p["role"],
@@ -228,7 +229,7 @@ def layer4_real_blender_dryrun(script_path: Path) -> dict[str, Any]:
     elapsed = round(time.monotonic() - started, 2)
     stats_path = tmp_dir / "dryrun_car_stats.json"
     if proc.returncode != 0 or not stats_path.is_file():
-        combined_logs = f"--- STDOUT ---\n{proc.stdout[-900:]}\n--- STDERR ---\n{proc.stderr[-1500:]}"
+        combined_logs = f"--- STDOUT ---\n{proc.stdout[-1000:]}\n--- STDERR ---\n{proc.stderr[-1500:]}"
         shutil.rmtree(tmp_dir, ignore_errors=True)
         return {
             "pass": False,
@@ -259,9 +260,10 @@ def layer4_real_blender_dryrun(script_path: Path) -> dict[str, Any]:
     if not (4 <= ucx_tris <= 350):
         failures.append(f"ucx_tris_out_of_bounds ({ucx_tris})")
 
-    underbody_render = tmp_dir / "renders" / "dryrun_car_underbody.png"
-    if not underbody_render.is_file() or underbody_render.stat().st_size < 500:
-        failures.append("underbody_render_png_missing")
+    for view in ("front_3q", "rear_3q", "side", "top", "underbody"):
+        rpath = tmp_dir / "renders" / f"dryrun_car_{view}.png"
+        if not rpath.is_file() or rpath.stat().st_size < 500:
+            failures.append(f"render_{view}_missing")
 
     shutil.rmtree(tmp_dir, ignore_errors=True)
     return {
@@ -326,7 +328,7 @@ Return JSON:
 }}
 """
     try:
-        verdict, meta = router.call_json(3, sys_prompt, user_prompt, max_tokens=800, temperature=0.1)
+        verdict, meta = router.call_json(3, sys_prompt, user_prompt, max_tokens=1600, temperature=0.1)
         decision = str(verdict.get("decision", "APPROVE")).upper()
         verdict["decision"] = "APPROVE" if decision == "APPROVE" else "REJECT"
         return verdict, meta

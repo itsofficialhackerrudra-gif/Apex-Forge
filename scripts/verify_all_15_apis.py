@@ -22,7 +22,7 @@ import uuid
 import zlib
 from pathlib import Path
 
-USER_AGENT = "asset-factory-verifier/2.4"
+USER_AGENT = "asset-factory-verifier/2.5"
 CF_GRAPHQL = "https://api.cloudflare.com/client/v4/graphql"
 OPENROUTER_KEY_URL = "https://openrouter.ai/api/v1/key"
 CF_DAILY_NEURONS = 10000
@@ -113,9 +113,9 @@ def http_raw(
     body: bytes | None,
     timeout: int,
 ) -> tuple[int, dict, bytes]:
-    """Perform HTTP call with up to 2 automatic retries on HTTP 429 or 5xx."""
+    """Perform HTTP call with up to 3 automatic retries on HTTP 429 or 5xx."""
     request_headers = {"User-Agent": USER_AGENT, "Accept": "application/json", **headers}
-    for attempt in (1, 2, 3):
+    for attempt in (1, 2, 3, 4):
         request = urllib.request.Request(url, data=body, headers=request_headers, method=method)
         try:
             with urllib.request.urlopen(request, timeout=timeout) as response:
@@ -126,20 +126,20 @@ def http_raw(
                     raise CheckError(f"HTTP {status}: request was not completed synchronously")
                 return status, response_headers, raw
         except urllib.error.HTTPError as exc:
-            if attempt < 3 and (exc.code >= 500 or exc.code == 429):
+            if attempt < 4 and (exc.code >= 500 or exc.code == 429):
                 retry_after = exc.headers.get("Retry-After") if exc.headers else None
-                wait_s = 5.0 * attempt
+                wait_s = min(4.0 * attempt, 15.0)
                 if retry_after:
                     try:
                         wait_s = min(max(float(retry_after), 1.0), 15.0)
                     except ValueError:
-                        wait_s = 5.0 * attempt
+                        wait_s = min(4.0 * attempt, 15.0)
                 time.sleep(wait_s)
                 continue
             detail = exc.read().decode("utf-8", "replace")
             raise CheckError(scrub(f"HTTP {exc.code}: {' '.join(detail.split())[:220]}")) from None
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            if attempt < 3:
+            if attempt < 4:
                 time.sleep(3.0 * attempt)
                 continue
             raise CheckError(scrub(f"network error: {exc}")) from None
@@ -238,6 +238,33 @@ def check_google(agent: dict, model: str, timeout: int, check_vision: bool):
     if served != "unknown" and not served.startswith(model):
         detail += f" [REDIRECTED from {model}]"
     return detail, "remaining not exposed by API; see AI Studio usage page"
+
+
+def check_google_vision(agent: dict, model: str, timeout: int, check_vision: bool):
+    url = agent["endpoint"].replace("{model}", model)
+    b64 = base64.b64encode(test_png(128)).decode("ascii")
+    payload = {
+        "contents": [
+            {
+                "parts": [
+                    {"text": "What colour is the square in the center of this image? Reply in one word."},
+                    {"inline_data": {"mime_type": "image/png", "data": b64}},
+                ]
+            }
+        ],
+        "generationConfig": {"maxOutputTokens": 64},
+    }
+    _, data = post_json(url, {"x-goog-api-key": env("GOOGLE_API_KEY")}, payload, timeout)
+    candidates = data.get("candidates")
+    if not candidates:
+        raise CheckError("no candidates in vision response")
+    parts = (candidates[0].get("content") or {}).get("parts") or []
+    texts = [p.get("text", "").strip() for p in parts if isinstance(p, dict) and p.get("text")]
+    answer = " ".join(texts).strip()
+    if not answer:
+        raise CheckError("no text answer in vision response")
+    served = str(data.get("modelVersion", model))
+    return f"vision answer: {answer[:40]} (served by {served})", "remaining not exposed by API; see AI Studio usage page"
 
 
 def check_openai_chat(agent: dict, model: str, timeout: int, check_vision: bool):
@@ -495,6 +522,7 @@ def check_kaggle(agent: dict, model: str, timeout: int, check_vision: bool):
 
 CHECKS = {
     "google_generate": check_google,
+    "google_vision": check_google_vision,
     "openai_chat": check_openai_chat,
     "cloudflare_flux": check_flux,
     "cloudflare_moondream": check_moondream,

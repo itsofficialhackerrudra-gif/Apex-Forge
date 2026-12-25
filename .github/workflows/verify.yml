@@ -1,39 +1,82 @@
-name: 1-Click API Truth Check
+name: Verify All 15 Agents
 
 on:
   workflow_dispatch:
+    inputs:
+      only:
+        description: "Optional comma-separated agent IDs (leave blank to test all 15)"
+        required: false
+        default: ""
+        type: string
+      check_vision:
+        description: "Test PNG vision input on Agents 2 & 9"
+        required: false
+        default: false
+        type: boolean
+      as_requested:
+        description: "Test originally requested model IDs instead of active config"
+        required: false
+        default: false
+        type: boolean
+      delay_seconds:
+        description: "Delay between requests in seconds (prevents burst 429)"
+        required: false
+        default: "1.5"
+        type: string
+
+permissions:
+  contents: read
 
 jobs:
-  verify:
+  verify-15-agents:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+
     steps:
-      - name: Repo Code Uthao
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Python Setup Karo
+      - name: Setup Python 3.11
         uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: "3.11"
 
-      - name: Libraries Install Karo
-        run: pip install -U "kaggle>=2.2" requests
+      - name: Install Kaggle CLI (2.2+)
+        run: python -m pip install --upgrade "kaggle>=2.2"
 
-      - name: Paths Auto-Fix Karo
-        run: |
-          mkdir -p config scripts ../config ../scripts
-          cp agents.json config/agents.json
-          cp agents.json ../config/agents.json
-          cp verify_all_15_apis.py scripts/verify_all_15_apis.py
-
-      - name: Live API Test Chalao
+      - name: Run 15-Agent Live Verification
         env:
           GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
-          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          COHERE_API_KEY: ${{ secrets.COHERE_API_KEY }}
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
           KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
           KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
-          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_KEY }}
-        run: python scripts/verify_all_15_apis.py
+          INPUT_ONLY: ${{ inputs.only }}
+          INPUT_VISION: ${{ inputs.check_vision }}
+          INPUT_AS_REQUESTED: ${{ inputs.as_requested }}
+          INPUT_DELAY: ${{ inputs.delay_seconds }}
+        run: |
+          ARGS=(--json-out report.json --delay "${INPUT_DELAY:-1.5}")
+          if [ -n "$INPUT_ONLY" ]; then
+            ARGS+=(--only "$INPUT_ONLY")
+          fi
+          if [ "$INPUT_VISION" = "true" ]; then
+            ARGS+=(--vision)
+          fi
+          if [ "$INPUT_AS_REQUESTED" = "true" ]; then
+            ARGS+=(--as-requested)
+          fi
+          python scripts/verify_all_15_apis.py "${ARGS[@]}"
+
+      - name: Upload Verification Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verification-report-15-agents
+          path: report.json
+          if-no-files-found: warn

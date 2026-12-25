@@ -49,11 +49,8 @@ jobs:
                   record(aid, f"{name} ({model})", "Google AI", False, "GOOGLE_API_KEY missing")
                   continue
               try:
-                  r = requests.post(
-                      f"https://googleapis.com{model}:generateContent?key={g_key}",
-                      json={"contents": [{"parts": [{"text": "Reply OK"}]}]},
-                      timeout=20,
-                  )
+                  url = f"https://googleapis.com{model}:generateContent?key={g_key}"
+                  r = requests.post(url, json={"contents": [{"parts": [{"text": "Reply OK"}]}]}, timeout=20)
                   record(aid, f"{name} ({model})", "Google AI", r.status_code == 200, f"HTTP {r.status_code}")
               except Exception as e:
                   record(aid, f"{name} ({model})", "Google AI", False, str(e)[:60])
@@ -91,12 +88,8 @@ jobs:
                   record(aid, f"{name} ({model})", "Cloudflare", False, "CF ID/Token missing")
                   continue
               try:
-                  r = requests.post(
-                      f"https://cloudflare.com{cf_id}/ai/run/{model}",
-                      headers={"Authorization": f"Bearer {cf_tok}"},
-                      json=payload,
-                      timeout=25,
-                  )
+                  url = f"https://cloudflare.com{cf_id}/ai/run/{model}"
+                  r = requests.post(url, headers={"Authorization": f"Bearer {cf_tok}"}, json=payload, timeout=25)
                   ok = r.status_code in (200, 400)
                   note = "Live & Auth OK" if r.status_code == 200 else f"HTTP {r.status_code} (Auth OK, needs image)"
                   if r.status_code in (401, 403, 404):
@@ -151,16 +144,21 @@ jobs:
           # 6. Kaggle T4 x2 GPU CLI Check (Agent 7)
           k_user = os.getenv("KAGGLE_USERNAME", "").strip()
           k_key = os.getenv("KAGGLE_KEY", "").strip()
-          if not (k_user and k_key):
-              record("Agent 7", "Kaggle T4 x2 GPU", "Kaggle", False, "KAGGLE_USERNAME/KEY missing")
+          if not k_key:
+              record("Agent 7", "Kaggle T4 x2 GPU", "Kaggle", False, "KAGGLE_KEY missing")
           else:
-              os.makedirs(os.path.expanduser("~/.kaggle"), exist_ok=True)
-              k_path = os.path.expanduser("~/.kaggle/kaggle.json")
-              with open(k_path, "w") as f:
-                  json.dump({"username": k_user, "key": k_key}, f)
-              os.chmod(k_path, 0o600)
-              proc = subprocess.run(["kaggle", "kernels", "list", "--mine"], capture_output=True, text=True)
-              record("Agent 7", "Kaggle T4 x2 GPU", "Kaggle", proc.returncode == 0, "Auth & CLI OK" if proc.returncode == 0 else proc.stderr.strip()[:60])
+              env = os.environ.copy()
+              if k_key.startswith("KGAT_"):
+                  env["KAGGLE_API_TOKEN"] = k_key
+              else:
+                  os.makedirs(os.path.expanduser("~/.kaggle"), exist_ok=True)
+                  k_path = os.path.expanduser("~/.kaggle/kaggle.json")
+                  with open(k_path, "w") as f:
+                      json.dump({"username": k_user, "key": k_key}, f)
+                  os.chmod(k_path, 0o600)
+              proc = subprocess.run(["kaggle", "kernels", "list", "--mine"], capture_output=True, text=True, env=env)
+              err = (proc.stderr or proc.stdout).strip()[:65]
+              record("Agent 7", "Kaggle T4 x2 GPU", "Kaggle", proc.returncode == 0, "Auth & CLI OK" if proc.returncode == 0 else err)
 
           print("\n" + "="*85)
           print(f"{'AGENT':<10} | {'MODEL / ROLE':<42} | {'STATUS':<8} | {'DETAILS'}")

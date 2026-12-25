@@ -1,0 +1,37 @@
+name: 1-Click API Truth Check
+
+on:
+  workflow_dispatch:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Repo Code Uthao
+        uses: actions/checkout@v4
+
+      - name: Python Setup Karo
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Zaroori Libraries Install Karo
+        run: pip install -U "kaggle>=2.2" requests
+
+      - name: Folder Path Auto-Fix Karo
+        run: |
+          mkdir -p config
+          cp agents.json config/agents.json
+
+      - name: Sabhi 15 APIs Ka Live Test Chalao
+        env:
+          GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+          KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_KEY }}
+        run: python verify_all_15_apis.py

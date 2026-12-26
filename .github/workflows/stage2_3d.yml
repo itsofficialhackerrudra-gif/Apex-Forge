@@ -3,6 +3,15 @@ name: Stage 2 - 3D Factory & Code Council
 on:
   workflow_dispatch:
     inputs:
+      backend:
+        description: "3D GPU Backend (hf_only = 4-min fast MIT Spaces, kaggle_then_hf = 10-min Kaggle watchdog then auto HF)"
+        required: true
+        default: "hf_only"
+        type: choice
+        options:
+          - hf_only
+          - kaggle_then_hf
+          - kaggle_only
       stage1_run_id:
         description: "Optional Stage 1 Run ID (leave blank to auto-use latest Midnight Vortex pack)"
         required: false
@@ -18,8 +27,8 @@ on:
         required: false
         default: "4500"
         type: string
-      skip_kaggle:
-        description: "Test 5-Layer Code Council & Blender Dry-Run ONLY (do not run Kaggle GPU)"
+      run_council:
+        description: "Re-run 5-Layer Code Council before 3D build (already APPROVED; tick only if blender_process.py changed)"
         required: false
         default: false
         type: boolean
@@ -42,9 +51,9 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install Kaggle CLI & Official Blender 4.2.0 LTS (for Dry-Run Gate)
+      - name: Install Clients & Official Blender 4.2.0 LTS
         run: |
-          python -m pip install --upgrade "kaggle>=2.2"
+          python -m pip install -q --upgrade "kaggle>=2.2" gradio_client huggingface_hub
           sudo apt-get update -qq
           sudo apt-get install -y -qq libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libxkbcommon0 libsm6 xz-utils
           curl -fsSL https://download.blender.org/release/Blender4.2/blender-4.2.0-linux-x64.tar.xz -o /tmp/blender.tar.xz
@@ -54,6 +63,7 @@ jobs:
           blender --version
 
       - name: Step 1 — Run 5-Layer Multi-AI Code Council & Real Blender Dry-Run
+        if: ${{ inputs.run_council }}
         env:
           GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY || secrets.GEMINI_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
@@ -61,12 +71,11 @@ jobs:
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
           COHERE_API_KEY: ${{ secrets.COHERE_API_KEY }}
         run: |
-          python scripts/verify_code_council.py \
+          python -u scripts/verify_code_council.py \
             --target scripts/blender_process.py \
             --report-out council_report.json
 
       - name: Step 2 — Auto-Fetch Latest Stage 1 Concept Pack
-        if: ${{ !inputs.skip_kaggle }}
         env:
           GH_TOKEN: ${{ github.token }}
           INPUT_RUN_ID: ${{ inputs.stage1_run_id }}
@@ -83,14 +92,17 @@ jobs:
           echo "Downloading Stage 1 artifact from run $RUN_ID..."
           gh run download "$RUN_ID" -n stage1-concept-pack -D stage1_pack
 
-      - name: Step 3 — Run Kaggle Tesla T4 GPU 3D Generation & Blender Export
-        if: ${{ !inputs.skip_kaggle }}
+      - name: Step 3A — Kaggle Tesla T4 GPU (with 10-Min Failover Watchdog)
+        id: kaggle_step
+        if: ${{ inputs.backend == 'kaggle_only' || inputs.backend == 'kaggle_then_hf' }}
+        continue-on-error: ${{ inputs.backend == 'kaggle_then_hf' }}
         env:
           KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_KEY || secrets.KAGGLE_API_TOKEN || secrets.KAGGLE_KEY }}
           INPUT_BODY_TRIS: ${{ inputs.body_tris }}
           INPUT_WHEEL_TRIS: ${{ inputs.wheel_tris }}
+          MAX_WAIT: ${{ inputs.backend == 'kaggle_then_hf' && '10' || '45' }}
         run: |
-          python scripts/stage2_kaggle_bridge.py \
+          timeout "${MAX_WAIT}m" python -u scripts/stage2_kaggle_bridge.py \
             --stage1-dir stage1_pack \
             --blender-script scripts/blender_process.py \
             --out-dir output_3d \
@@ -98,7 +110,26 @@ jobs:
             --body-tris "$INPUT_BODY_TRIS" \
             --wheel-tris "$INPUT_WHEEL_TRIS"
 
-      - name: Upload Council Report & Stage 2 3D Pack
+      - name: Step 3B — Hugging Face ZeroGPU (MIT TRELLIS Failover) + Local Blender 4.2.0
+        if: ${{ inputs.backend == 'hf_only' || (inputs.backend == 'kaggle_then_hf' && steps.kaggle_step.outcome != 'success') }}
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          INPUT_BODY_TRIS: ${{ inputs.body_tris }}
+          INPUT_WHEEL_TRIS: ${{ inputs.wheel_tris }}
+        run: |
+          if [ -z "$HF_TOKEN" ]; then
+            echo "::warning::HF_TOKEN secret is empty; ZeroGPU quota may be blocked on shared runner IP."
+          fi
+          rm -rf output_3d
+          mkdir -p output_3d
+          python -u scripts/stage2_hf_bridge.py \
+            --stage1-dir stage1_pack \
+            --blender-script scripts/blender_process.py \
+            --out-dir output_3d \
+            --body-tris "$INPUT_BODY_TRIS" \
+            --wheel-tris "$INPUT_WHEEL_TRIS"
+
+      - name: Upload Stage 2 3D Pack (.blend, .fbx, .glb, _webp.glb + 5 Renders)
         if: always()
         uses: actions/upload-artifact@v4
         with:

@@ -2,12 +2,12 @@
 """Stage 2 Hugging Face ZeroGPU 3D Bridge + Local Blender 4.2.0 LTS Processor.
 
 Hardened zero-guess client across live-verified MIT-licensed TRELLIS Spaces:
-  1. microsoft/TRELLIS.2          (/start_session -> /preprocess_image -> /generate_glb)
-  2. trellis-community/TRELLIS    (/start_session -> /preprocess_image -> /generate_and_extract_glb)
+  1. trellis-community/TRELLIS    (/start_session -> /preprocess_image -> /generate_and_extract_glb)
+  2. microsoft/TRELLIS.2          (/start_session -> /preprocess_image -> /generate_glb)
   3. gokaygokay/Flux-TRELLIS      (/start_session -> /image_to_3d -> /extract_glb)
 
 Safety guarantees:
-  - Runtime schema inspection (parameter_default -> example_input fallback; logs exact arg map).
+  - Runtime schema inspection without clobbering choice/radio params (fixed multiimage_algo bug).
   - Hard per-call timeout via client.submit() + job.result(timeout=...) so a hung Space
     always fails over to the next Space instead of blocking the runner.
   - Binary GLB magic-header check (b"glTF") before invoking Blender 4.2.0 LTS.
@@ -32,11 +32,36 @@ from typing import Any
 
 from gradio_client import Client, handle_file
 
-# Verified MIT-licensed RUNNING spaces from live truth-probe (priority order)
+# Verified MIT-licensed RUNNING spaces (ordered for Free ZeroGPU compatibility)
 SPACE_CHAIN: list[dict[str, Any]] = [
-    {"id": "microsoft/TRELLIS.2", "mode": "single", "endpoint": "/generate_glb"},
-    {"id": "trellis-community/TRELLIS", "mode": "single", "endpoint": "/generate_and_extract_glb"},
-    {"id": "gokaygokay/Flux-TRELLIS", "mode": "two_step", "endpoints": ("/image_to_3d", "/extract_glb")},
+    {
+        "id": "trellis-community/TRELLIS",
+        "mode": "single",
+        "endpoint": "/generate_and_extract_glb",
+        "overrides": {
+            "multiimage_algo": "stochastic",
+            "mesh_simplify": 0.95,
+            "texture_size": 1024,
+        },
+    },
+    {
+        "id": "microsoft/TRELLIS.2",
+        "mode": "single",
+        "endpoint": "/generate_glb",
+        "overrides": {
+            "resolution": "512",
+            "texture_size": 1024,
+        },
+    },
+    {
+        "id": "gokaygokay/Flux-TRELLIS",
+        "mode": "two_step",
+        "endpoints": ("/image_to_3d", "/extract_glb"),
+        "overrides": {
+            "mesh_simplify": 0.95,
+            "texture_size": 1024,
+        },
+    },
 ]
 
 
@@ -141,7 +166,6 @@ def extract_file(obj: Any, tmp_dir: Path, token: str | None, prefer_ext: str | N
         valid_glbs = [p for p in local_paths if is_valid_glb(p)]
         if valid_glbs:
             return sorted(valid_glbs, key=lambda p: p.stat().st_size, reverse=True)[0]
-        # Try URLs that explicitly mention .glb first, then any remaining URL
         ordered_urls = sorted(urls, key=lambda u: 0 if ".glb" in u.lower() else 1)
         for idx, url in enumerate(ordered_urls):
             dst = tmp_dir / f"dl_{int(time.time())}_{idx}.glb"
@@ -176,7 +200,7 @@ def build_args_from_schema(
     seed: int = 42,
     overrides: dict[str, Any] | None = None,
 ) -> tuple[list[Any], list[str]]:
-    """Construct exact positional args from live Gradio schema using defaults -> example_input fallback."""
+    """Construct exact positional args from live Gradio schema without clobbering choice/radio params."""
     params = ep_schema.get("parameters") or []
     overrides = overrides or {}
     args: list[Any] = []
@@ -204,7 +228,7 @@ def build_args_from_schema(
         ):
             val = handle_file(str(image_path))
             used_image = True
-        elif ("multiimage" in plower or plower == "images") and "bool" not in ptype and comp != "checkbox":
+        elif plower in ("multiimages", "images") or comp == "gallery":
             val = []
         elif plower == "is_multiimage":
             val = False
@@ -228,7 +252,11 @@ def build_args_from_schema(
             val = None
 
         args.append(val)
-        preview = f"<file:{image_path.name}>" if (isinstance(val, dict) and "path" in val and image_path) else repr(val)[:60]
+        preview = (
+            f"<file:{image_path.name}>"
+            if (isinstance(val, dict) and "path" in val and image_path)
+            else repr(val)[:60]
+        )
         debug_log.append(f"{pname}={preview}")
 
     return args, debug_log
@@ -243,6 +271,7 @@ def generate_glb_on_space(
     call_timeout_s: int = 240,
 ) -> dict[str, Any]:
     space_id = space_cfg["id"]
+    space_overrides = space_cfg.get("overrides") or {}
     print(f"[HF] Connecting to {space_id}...", flush=True)
     client, named = connect_client(space_id, token)
 
@@ -271,7 +300,12 @@ def generate_glb_on_space(
         ep = space_cfg["endpoint"]
         if ep not in named:
             raise RuntimeError(f"Endpoint {ep} missing on {space_id}; available={sorted(named.keys())}")
-        call_args, call_log = build_args_from_schema(named[ep], image_path=work_img, seed=seed)
+        call_args, call_log = build_args_from_schema(
+            named[ep],
+            image_path=work_img,
+            seed=seed,
+            overrides=space_overrides,
+        )
         print(f"[HF] {space_id}: {ep}({', '.join(call_log)})", flush=True)
         res = run_with_timeout(client, ep, call_args, timeout_s=call_timeout_s)
     else:
@@ -285,7 +319,7 @@ def generate_glb_on_space(
             named[ep2],
             image_path=None,
             seed=seed,
-            overrides={"mesh_simplify": 0.95, "texture_size": 1024},
+            overrides=space_overrides,
         )
         print(f"[HF] {space_id}: step 2 {ep2}({', '.join(log2)})", flush=True)
         res = run_with_timeout(client, ep2, args2, timeout_s=call_timeout_s)

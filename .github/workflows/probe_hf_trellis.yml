@@ -1,0 +1,222 @@
+name: Probe HF TRELLIS Live API
+
+on:
+  workflow_dispatch:
+    inputs:
+      space_id:
+        description: "Primary Hugging Face Space to inspect"
+        required: false
+        default: "JeffreyXiang/TRELLIS"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  probe-hf:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install gradio_client & huggingface_hub
+        run: python -m pip install -q --upgrade gradio_client huggingface_hub
+
+      - name: Probe HF Token, Live TRELLIS Spaces & Full Gradio API Schema
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          TARGET_SPACE: ${{ inputs.space_id }}
+        run: |
+          python - <<'PY'
+          import inspect
+          import json
+          import os
+          from pathlib import Path
+          from gradio_client import Client
+          from huggingface_hub import HfApi
+
+          token = (os.environ.get("HF_TOKEN") or "").strip() or None
+          target_space = (os.environ.get("TARGET_SPACE") or "JeffreyXiang/TRELLIS").strip()
+
+          report = {
+              "token_status": "MISSING",
+              "user": None,
+              "is_pro": None,
+              "token_role": None,
+              "spaces": [],
+              "probed_apis": [],
+          }
+          summary = ["## Hugging Face TRELLIS Live Truth-Probe", ""]
+          api = HfApi(token=token)
+
+          if token:
+              try:
+                  me = api.whoami()
+                  report["token_status"] = "VALID"
+                  report["user"] = me.get("name", "unknown")
+                  report["is_pro"] = bool(me.get("isPro", False))
+                  auth_info = me.get("auth") or {}
+                  tok_info = auth_info.get("accessToken") or {}
+                  report["token_role"] = tok_info.get("role", auth_info.get("type", "unknown"))
+                  summary.append(
+                      f"- **HF_TOKEN Status:** `VALID` | User: `{report['user']}` | "
+                      f"Pro: `{report['is_pro']}` | Token Type/Role: `{report['token_role']}`"
+                  )
+              except Exception as exc:
+                  report["token_status"] = f"ERROR: {type(exc).__name__}: {exc}"
+                  summary.append(f"- **HF_TOKEN Status:** `ERROR` (`{type(exc).__name__}: {exc}`)")
+          else:
+              summary.append("- **HF_TOKEN Status:** `MISSING` (GitHub Secret `HF_TOKEN` not set)")
+
+          def inspect_space_meta(sid: str) -> dict:
+              meta = {"id": sid, "likes": 0, "stage": "unknown", "hardware": "unknown", "license": "unknown"}
+              try:
+                  info = api.space_info(sid)
+                  meta["likes"] = getattr(info, "likes", 0) or 0
+                  rt = getattr(info, "runtime", None)
+                  meta["stage"] = str(getattr(rt, "stage", "unknown"))
+                  hw_obj = getattr(rt, "hardware", None)
+                  meta["hardware"] = str(
+                      getattr(hw_obj, "current", None)
+                      or getattr(hw_obj, "requested", None)
+                      or hw_obj
+                      or "unknown"
+                  )
+                  card = getattr(info, "card_data", None)
+                  if isinstance(card, dict):
+                      meta["license"] = str(card.get("license", "unknown"))
+                  elif card is not None:
+                      meta["license"] = str(getattr(card, "license", "unknown"))
+              except Exception as exc:
+                  meta["stage"] = f"err:{type(exc).__name__}"
+              return meta
+
+          seen_ids = []
+          if target_space:
+              seen_ids.append(target_space)
+
+          try:
+              ls_params = set(inspect.signature(api.list_spaces).parameters.keys())
+              ls_kwargs = {"search": "TRELLIS", "sort": "likes", "limit": 10}
+              if "direction" in ls_params:
+                  ls_kwargs["direction"] = -1
+              for sp in api.list_spaces(**ls_kwargs):
+                  sid = getattr(sp, "id", "")
+                  if sid and sid not in seen_ids:
+                      seen_ids.append(sid)
+          except Exception as exc:
+              summary.append(f"- **Space discovery error:** `{type(exc).__name__}: {exc}`")
+
+          running_spaces = []
+          summary.extend([
+              "",
+              "### Discovered TRELLIS Spaces",
+              "| Space ID | Likes | Stage | Hardware | License |",
+              "|---|---|---|---|---|",
+          ])
+          for sid in seen_ids[:10]:
+              meta = inspect_space_meta(sid)
+              report["spaces"].append(meta)
+              summary.append(
+                  f"| `{meta['id']}` | {meta['likes']} | `{meta['stage']}` | `{meta['hardware']}` | `{meta['license']}` |"
+              )
+              if meta["stage"].upper().startswith("RUNNING"):
+                  running_spaces.append(meta["id"])
+
+          client_params = set(inspect.signature(Client.__init__).parameters.keys())
+          for sid in running_spaces[:3]:
+              entry = {"space_id": sid, "ok": False, "named_count": 0, "unnamed_count": 0, "endpoints": [], "raw_schema": None, "error": None}
+              summary.extend(["", f"### Live Gradio API Audit: `{sid}`"])
+              try:
+                  ckwargs = {}
+                  if token:
+                      if "token" in client_params:
+                          ckwargs["token"] = token
+                      elif "hf_token" in client_params:
+                          ckwargs["hf_token"] = token
+                  if "httpx_kwargs" in client_params:
+                      ckwargs["httpx_kwargs"] = {"timeout": 30.0}
+                  if "verbose" in client_params:
+                      ckwargs["verbose"] = False
+
+                  client = Client(sid, **ckwargs)
+                  vp = set(inspect.signature(client.view_api).parameters.keys())
+                  vkwargs = {}
+                  if "all_endpoints" in vp:
+                      vkwargs["all_endpoints"] = True
+                  if "print_info" in vp:
+                      vkwargs["print_info"] = False
+                  if "return_format" in vp:
+                      vkwargs["return_format"] = "dict"
+
+                  schema = client.view_api(**vkwargs)
+                  entry["ok"] = True
+                  entry["raw_schema"] = schema
+
+                  if isinstance(schema, dict):
+                      named = schema.get("named_endpoints") or {}
+                      unnamed = schema.get("unnamed_endpoints") or {}
+                      entry["named_count"] = len(named)
+                      entry["unnamed_count"] = len(unnamed)
+                      summary.append(f"- **Named Endpoints:** `{len(named)}` | **Unnamed Endpoints:** `{len(unnamed)}`")
+                      summary.extend([
+                          "| Endpoint | Params (name: type = default) | Returns |",
+                          "|---|---|---|",
+                      ])
+
+                      def fmt_io(items):
+                          parts = []
+                          for it in (items or []):
+                              if not isinstance(it, dict):
+                                  parts.append(str(it))
+                                  continue
+                              pname = it.get("parameter_name") or it.get("label") or it.get("component") or "?"
+                              ptype = (it.get("python_type") or {}).get("type") if isinstance(it.get("python_type"), dict) else it.get("type", "?")
+                              if "parameter_default" in it and it.get("parameter_default") is not None:
+                                  parts.append(f"{pname}:{ptype}={it.get('parameter_default')}")
+                              else:
+                                  parts.append(f"{pname}:{ptype}")
+                          return ", ".join(parts)[:180].replace("|", "/")
+
+                      for ep_name, ep_data in named.items():
+                          p_str = fmt_io(ep_data.get("parameters"))
+                          r_str = fmt_io(ep_data.get("returns"))
+                          entry["endpoints"].append({"endpoint": ep_name, "params": p_str, "returns": r_str})
+                          summary.append(f"| `{ep_name}` | `{p_str}` | `{r_str}` |")
+
+                      for fn_idx, ep_data in list(unnamed.items())[:15]:
+                          p_str = fmt_io(ep_data.get("parameters"))
+                          r_str = fmt_io(ep_data.get("returns"))
+                          entry["endpoints"].append({"endpoint": f"fn_index={fn_idx}", "params": p_str, "returns": r_str})
+                          summary.append(f"| `fn_index={fn_idx}` | `{p_str}` | `{r_str}` |")
+                  else:
+                      summary.extend(["```text", str(schema)[:4000], "```"])
+              except Exception as exc:
+                  entry["error"] = f"{type(exc).__name__}: {exc}"
+                  summary.append(f"- **Failed:** `{entry['error']}`")
+
+              report["probed_apis"].append(entry)
+
+          if not running_spaces:
+              summary.extend(["", "- **WARNING:** Koi bhi TRELLIS Space abhi `RUNNING` stage mein nahi mila."])
+
+          Path("hf_probe_report.json").write_text(json.dumps(report, indent=2, default=str), encoding="utf-8")
+          text = "\n".join(summary) + "\n"
+          print(text, flush=True)
+          out_summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if out_summary:
+              with open(out_summary, "a", encoding="utf-8") as fh:
+                  fh.write(text)
+          PY
+
+      - name: Upload Full Untruncated Probe Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hf-probe-report
+          path: hf_probe_report.json
+          if-no-files-found: warn

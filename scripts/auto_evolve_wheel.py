@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Apex-Forge 15-Agent Autonomous Self-Evolving Wheel Controller — Production v4.2 (Complete).
+"""Apex-Forge 15-Agent Autonomous Self-Evolving Wheel Controller — Production v5.0 (True Blind Vision).
 
-Includes:
-  - True 15-Agent Multi-Provider Orchestration via scripts/agent_council_15.py
-  - Whitelist AST Security Guard
-  - 360s Blender Sandbox Timeout Protection (auto-rollback on infinite loops / heavy meshes)
-  - Multi-Size ETRTO Stress Fuzzing (17", 19", 21")
-  - Reasoning-model `<think>` safe Python & JSON extraction
-  - Lexicographic Zero-Regression Ratchet + Persistent Defect Memory + HF Vault Auto-Upload
+Upgrades from live run audit:
+  - 100% TRUE BLIND Vision Quorum: NEVER leaks `math_score` or `penalties` into Squad-1 Vision,
+    preventing sycophantic 98/100 scores on low-detail meshes.
+  - Enforces a strict 5-pillar Forza/GT7 Automotive Realism Rubric (auto-caps <= 45 if tire looks
+    glossy/chrome/bald or spokes look like thin sticks).
+  - Raises default `--target-vision` to 97 and lowers `min_vis_gain` to 2 so all 15 agents actively
+    evolve the wheel past baseline toward showroom quality.
 """
 
 from __future__ import annotations
@@ -27,6 +27,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from agent_council_15 import AgentSlot, MultiProviderCouncil, extract_json_object, strip_think_blocks
 
 ALLOWED_IMPORTS = {"__future__", "math", "typing", "bmesh", "bpy", "mathutils"}
@@ -67,7 +68,6 @@ def save_defect_memory(path: Path, entries: list[dict[str, Any]]) -> None:
 
 
 def extract_python_source(raw: str) -> str:
-    """Extract the full wheel_design.py source cleanly even if a reasoning model emitted `<think>` blocks."""
     cleaned = strip_think_blocks(raw)
     blocks = re.findall(r"```(?:python)?\s*(.*?)```", cleaned, flags=re.DOTALL | re.IGNORECASE)
     if blocks:
@@ -142,26 +142,36 @@ def run_blind_vision_quorum(
     report: dict[str, Any],
     memory: list[dict[str, Any]],
 ) -> tuple[bool, int, list[dict[str, Any]]]:
+    """Squad 1 (3 unique Vision models): 100% BLIND harsh Forza/GT7 visual evaluation (NO math score leak!)."""
     views = [Path(p) for p in (report.get("renders") or []) if Path(p).is_file()]
     sheet = Path(report.get("contact_sheet") or "")
     imgs_by_prov = {
-        "google": views if views else ([sheet] if sheet.is_file() else []),
+        "google": [sheet] if sheet.is_file() else views[:1],
         "default": [sheet] if sheet.is_file() else views[:1],
     }
-    mem_text = "\n".join(f"- [{d.get('id')}] {d.get('rule')}" for d in memory[-12:])
+    mem_text = "\n".join(f"- [{d.get('id')}] {d.get('rule')}" for d in memory[-10:])
 
     def build_prompt(ag: AgentSlot) -> str:
         return (
-            f"You are {ag.role} ({ag.slot_id}), a harsh AAA automotive 3D artist.\n"
-            "Inspect the diagnostic renders of a parametric sports wheel + brake kit:\n"
-            "Top-Left / 01: Hero 3/4 | Top-Right / 02: Macro Caliper Zoom | Bottom-Left / 03: Horizontal Zebra Class-A | Bottom-Right / 04: 50% Cutaway.\n\n"
-            f"Deterministic Layer-0 Math Audit (17/19/21-inch fuzzing):\n{json.dumps(report['audit'], indent=2)}\n\n"
-            f"Mandatory Regression Memory Rules:\n{mem_text}\n\n"
+            f"You are {ag.role} ({ag.slot_id}), a brutal Lead Vehicle Artist from Forza Motorsport / Gran Turismo.\n"
+            "Inspect ONLY the 2x2 diagnostic contact sheet of a sports wheel + brake kit:\n"
+            "  Top-Left: Hero 3/4 | Top-Right: Macro Caliper & Tread Zoom | Bottom-Left: Horizontal Zebra Class-A | Bottom-Right: 50% Cutaway.\n\n"
+            "SCORE STRICTLY AGAINST REAL-WORLD AUTOMOTIVE STANDARDS (0-100 total = sum of 5 pillars, 0-20 each):\n"
+            "  1. Tire Realism (0-20): Must be matte dark charcoal rubber with deep visible 3D circumferential grooves, sculpted shoulder tread blocks, and smooth rounded sidewall. ZERO chrome/mirror reflection, ZERO polygon facets.\n"
+            "  2. Forged Alloy Rim (0-20): Muscular concave sculpted Y-spokes (not thin sticks), stepped outer lip, solid center cap, recessed hex lug bolts, and valve stem.\n"
+            "  3. 2-Piece Brake Rotor (0-20): Distinct dark center hat with mounting bobbins, brushed iron friction ring, sharp cross-drilled holes/slots, and vented outer edge.\n"
+            "  4. 6-Piston Brake Caliper (0-20): Bold sculpted crimson/red monoblock body with piston domes & bridge ribs, clearly visible behind spokes with clean clearance.\n"
+            "  5. Showroom Polish & Zebra Continuity (0-20): Smooth Class-A zebra stripes on rim/sidewall, crisp material contrast, zero floating or clipping parts.\n\n"
+            "HARD PENALTY CAPS:\n"
+            "  - If the tire looks glossy/chrome/plastic OR completely bald without 3D tread -> total vision_score MUST be <= 45.\n"
+            "  - If the rim spokes look like plain thin flat sticks without sculpting -> total vision_score MUST be <= 60.\n"
+            "  - Reserve 90+ ONLY for genuine AAA Forza-grade photorealistic geometry and materials.\n\n"
+            f"Historical defect rules to watch for:\n{mem_text}\n\n"
             "Respond ONLY with valid JSON:\n"
             '{"vision_score": <int 0-100>, "defects": [{"severity": "high|med|low", "part": "tire|rim|rotor|caliper", "issue": "...", "fix": "..."}]}'
         )
 
-    raw_results = council.run_squad_parallel("Squad-1-Vision", build_prompt, images_by_provider=imgs_by_prov, expect_json=True, max_tokens=2048)
+    raw_results = council.run_squad_parallel("Squad-1-Vision", build_prompt, images_by_provider=imgs_by_prov, expect_json=True, max_tokens=4096)
     scores: list[int] = []
     merged_defects: list[dict[str, Any]] = []
     for ag, txt, err in raw_results:
@@ -196,11 +206,11 @@ def run_prerun_code_audit(council: MultiProviderCouncil, cand_code: str, memory:
             f"You are {ag.role} ({ag.slot_id}). Audit this Blender 4.2.0 LTS Python file `parts/wheel_design.py`.\n"
             "Reject ONLY for real crashes, Blender 4.2 incompatibilities, hardcoded sizes breaking 17/19/21-inch fuzzing, extra mesh objects beyond the 4 required, or collisions.\n"
             f"Regression rules:\n{mem_text}\n\n"
-            f"CODE:\n```python\n{cand_code[:12000]}\n```\n\n"
+            f"CODE:\n```python\n{cand_code[:14000]}\n```\n\n"
             'Respond ONLY with JSON: {"approve": true|false, "reason": "short concrete finding"}'
         )
 
-    res = council.run_squad_parallel("Squad-3-Auditors", build_prompt, expect_json=True, max_tokens=512)
+    res = council.run_squad_parallel("Squad-3-Auditors", build_prompt, expect_json=True, max_tokens=2048)
     approvals, rejects = 0, 0
     reject_reasons: list[str] = []
     for ag, txt, err in res:
@@ -235,19 +245,21 @@ def run_competitive_coders(
 
     def build_prompt(ag: AgentSlot) -> str:
         return (
-            f"You are {ag.role} ({ag.slot_id}), an elite Blender 4.2.0 LTS Python CAD engineer.\n"
-            "Improve `parts/wheel_design.py` for maximum AAA automotive realism (spoke bevels/sculpting, rim lip detail, caliper shape, sidewall contour) while keeping 100/100 Math across 17\", 19\", and 21\" ETRTO fuzz sizes.\n\n"
+            f"You are {ag.role} ({ag.slot_id}), a Forza/GT7 Senior Blender 4.2.0 LTS Python CAD Engineer.\n"
+            "Upgrade `parts/wheel_design.py` to fix the Vision Artist defects and elevate photoreal automotive detail "
+            "(3D tire tread blocks & grooves, sculpted concave forged Y-spokes, stepped barrel lip, 2-piece vented rotor, "
+            "6-piston caliper domes/ribs) while keeping 100/100 Math across 17\", 19\", and 21\" ETRTO fuzz sizes and <= 32,000 tris.\n\n"
             "HARD CONTRACT:\n"
             "1. Keep `DESIGN_PARAMS` and `build_wheel_assembly(spec, engine)`.\n"
             "2. Strictly 4 manifold mesh objects: `Tire_Rubber`, `Rim_Alloy`, `Brake_Rotor`, `Brake_Caliper`.\n"
-            "3. Derive rotor/barrel/hub coordinates from `spec` (NEVER hardcode 19-inch rotor radius!).\n"
+            "3. Derive ALL rotor/barrel/hub/caliper coordinates from `spec` (NEVER hardcode 19-inch radii!).\n"
             "4. Allowed imports ONLY: `__future__`, `math`, `typing`, `bmesh`, `bpy`, `mathutils`.\n"
             "5. NO `use_auto_smooth`, NO boolean modifiers, NO custom shader nodes (use ONLY `engine['materials'][name]`).\n"
-            "6. Keep symmetric Tire profile starting at inner cavity `(0.0, r_bead + 0.012)` and preserve `barrel_faces` UVs.\n"
+            "6. Keep symmetric Tire profile starting at `(0.0, r_bead + 0.014)` and preserve `barrel_faces` cylindrical UVs.\n"
             "7. Output ONLY the full Python file inside a single ```python ... ``` fence.\n\n"
             f"REGRESSION RULES:\n{mem_text}\n\n"
             f"CURRENT MATH AUDIT:\n{json.dumps(math_audit, indent=2)}\n\n"
-            f"VISION DEFECTS:\n{json.dumps(vision_defects[:8], indent=2)}\n\n"
+            f"LEAD ARTIST VISION DEFECTS TO FIX:\n{json.dumps(vision_defects[:10], indent=2)}\n\n"
             f"DO NOT REPEAT THESE FAILURES:\n{json.dumps(failed_attempts[-5:], indent=2)}\n\n"
             f"CURRENT CHAMPION CODE:\n```python\n{champion_code}\n```"
         )
@@ -271,13 +283,13 @@ def run_tribunal_and_memory_update(
     def build_prompt(ag: AgentSlot) -> str:
         return (
             f"You are {ag.role} ({ag.slot_id}) on the Apex-Forge Release Tribunal.\n"
-            f"Final Champion: Iteration #{champion['iteration']} | Math={champion['math_score']}/100 (sizes={champion['report']['audit'].get('size_scores')}) | Vision={champion['vision_score']}/100.\n"
+            f"Final Champion: Iteration #{champion['iteration']} | Math={champion['math_score']}/100 (sizes={champion['report']['audit'].get('size_scores')}) | Blind Vision={champion['vision_score']}/100.\n"
             f"Evolution History:\n{json.dumps(history, indent=2)}\n"
             f"Existing Defect Memory IDs: {[d.get('id') for d in memory]}\n\n"
             'Respond ONLY with JSON: {"verdict": "SHIP|ITERATE", "summary": "1-sentence buyer verdict", "new_memory_rule": null or {"part": "tire|rim|rotor|caliper", "symptom": "...", "root_cause": "...", "rule": "..."}}'
         )
 
-    res = council.run_squad_parallel("Squad-4-Tribunal", build_prompt, expect_json=True, max_tokens=1024)
+    res = council.run_squad_parallel("Squad-4-Tribunal", build_prompt, expect_json=True, max_tokens=2048)
     verdicts: list[str] = []
     existing_rules = {str(d.get("rule", "")).lower().strip() for d in memory}
     next_id = len(memory) + 1
@@ -347,6 +359,7 @@ def upload_to_hf_vault(out_dir: Path, part_code: str, vault_name: str, champion:
             repo_type="dataset",
             folder_path=str(out_dir),
             path_in_repo=f"parts/wheels/{part_code}",
+            ignore_patterns=["*.flag"],
             commit_message=f"vault({part_code}): Math={champion['math_score']} Vision={champion['vision_score']}",
         )
         return f"UPLOADED -> https://huggingface.co/datasets/{repo_id}/tree/main/parts/wheels/{part_code}"
@@ -354,13 +367,13 @@ def upload_to_hf_vault(out_dir: Path, part_code: str, vault_name: str, champion:
         return f"UPLOAD_FAILED (build preserved): {str(exc)[:180]}"
 
 
-def is_strictly_better(cand_math: int, cand_vis: int, champ_math: int, champ_vis: int, min_vis_gain: int = 3) -> tuple[bool, str]:
+def is_strictly_better(cand_math: int, cand_vis: int, champ_math: int, champ_vis: int, min_vis_gain: int = 2) -> tuple[bool, str]:
     if cand_math < champ_math:
         return False, f"REJECTED: Math regressed ({cand_math} < {champ_math})"
     if cand_math > champ_math:
         return True, f"PROMOTED: Math improved ({champ_math} -> {cand_math})"
     if cand_vis >= champ_vis + min_vis_gain:
-        return True, f"PROMOTED: Math locked at {cand_math}, Vision median improved ({champ_vis} -> {cand_vis})"
+        return True, f"PROMOTED: Math locked at {cand_math}, Blind Vision improved ({champ_vis} -> {cand_vis})"
     return False, f"REJECTED: No meaningful gain (Math {cand_math}=={champ_math}, Vision {cand_vis} vs {champ_vis})"
 
 
@@ -379,11 +392,11 @@ def write_summary(
         "",
         f"- **Winning Champion:** `Iteration #{champion['iteration']}` (`promoted={champion['iteration'] > 0}`)",
         f"- **Tier-1 Math Score (3-Size Min):** `{champion['math_score']}/100` | **Per-Size Fuzz (`17\"/19\"/21\"`):** `{champion['report']['audit'].get('size_scores')}`",
-        f"- **Tier-2 Blind Vision Quorum:** `{vis_disp}` | **Total Tris (19\"):** `{champion['total_tris']}`",
+        f"- **Tier-2 True Blind Vision Quorum:** `{vis_disp}` | **Total Tris (19\"):** `{champion['total_tris']}`",
         f"- **Hugging Face Vault:** `{vault_status}`",
         "",
         "### Evolution Ratchet History",
-        "| Iter | Coder | Status | Math (17/19/21 Min) | Vision Median | Tris | Decision / Reason |",
+        "| Iter | Coder | Status | Math (17/19/21 Min) | Blind Vision | Tris | Decision / Reason |",
         "|---|---|---|---|---|---|---|",
     ]
     for h in history:
@@ -418,8 +431,8 @@ def main() -> int:
     p.add_argument("--max-minutes", type=int, default=70)
     p.add_argument("--tex-size", type=int, default=2048)
     p.add_argument("--render-res", type=int, default=640)
-    p.add_argument("--render-samples", type=int, default=24)
-    p.add_argument("--target-vision", type=int, default=92)
+    p.add_argument("--render-samples", type=int, default=28)
+    p.add_argument("--target-vision", type=int, default=97)
     args = p.parse_args()
 
     max_iters = max(0, min(12, args.max_iterations))
@@ -479,7 +492,7 @@ def main() -> int:
                 print(f"[EVOLVE] Soft time cap ({args.max_minutes}m) reached.", flush=True)
                 break
             if champion["hard_pass"] and champion["vision_valid"] and champion["vision_score"] >= args.target_vision:
-                print(f"[EVOLVE] Target perfection reached (Math=100, Vision={champion['vision_score']})!", flush=True)
+                print(f"[EVOLVE] Target perfection reached (Math=100, Blind Vision={champion['vision_score']})!", flush=True)
                 break
 
             print(f"\n=== ITERATION {it}/{max_iters}: Squad-2 Competitive Coders ===", flush=True)
@@ -495,7 +508,7 @@ def main() -> int:
                 history.append({"iteration": it, "coder": "SQUAD-2", "status": "NO_PROPOSALS", "reason": "All coders returned error"})
                 continue
 
-            round_best: dict[str, Any] | None = None
+            round_winners: list[dict[str, Any]] = []
             for idx_c, (coder_ag, cand_code) in enumerate(proposals):
                 tag = f"{coder_ag.slot_id}:{coder_ag.provider}"
                 safe, safe_msg = ast_safety_check(cand_code)
@@ -536,7 +549,7 @@ def main() -> int:
 
                 better, reason = is_strictly_better(c_math, c_vis, champion["math_score"], champion["vision_score"])
                 if better:
-                    cand_entry = {
+                    round_winners.append({
                         "iteration": it,
                         "coder": tag,
                         "code": cand_code,
@@ -549,25 +562,26 @@ def main() -> int:
                         "vision_defects": c_defs,
                         "total_tris": c_tris,
                         "reason": reason,
-                    }
-                    if round_best is None or (cand_entry["math_score"], cand_entry["vision_score"]) > (round_best["math_score"], round_best["vision_score"]):
-                        round_best = cand_entry
+                    })
                 else:
                     failed_attempts.append(f"{tag} {reason}")
                     history.append({"iteration": it, "coder": tag, "status": "ROLLBACK", "math_score": c_math, "vision_score": c_vis, "total_tris": c_tris, "reason": reason})
 
-            if round_best is not None:
-                champion = round_best
-                history.append({
-                    "iteration": it,
-                    "coder": round_best["coder"],
-                    "status": "NEW_CHAMPION",
-                    "math_score": round_best["math_score"],
-                    "vision_score": round_best["vision_score"],
-                    "total_tris": round_best["total_tris"],
-                    "reason": round_best["reason"],
-                })
-                print(f"[ITER {it}] NEW CHAMPION by {round_best['coder']} -> Math={champion['math_score']} Vision={champion['vision_score']}", flush=True)
+            if round_winners:
+                round_winners.sort(key=lambda c: (c["math_score"], c["vision_score"]), reverse=True)
+                best = round_winners[0]
+                champion = best
+                for idx_w, w in enumerate(round_winners):
+                    history.append({
+                        "iteration": it,
+                        "coder": w["coder"],
+                        "status": "NEW_CHAMPION" if idx_w == 0 else "RUNNER_UP",
+                        "math_score": w["math_score"],
+                        "vision_score": w["vision_score"],
+                        "total_tris": w["total_tris"],
+                        "reason": w["reason"],
+                    })
+                print(f"[ITER {it}] NEW CHAMPION by {best['coder']} -> Math={champion['math_score']} Blind Vision={champion['vision_score']}", flush=True)
 
         memory, verdicts = run_tribunal_and_memory_update(council, champion, history, memory)
 

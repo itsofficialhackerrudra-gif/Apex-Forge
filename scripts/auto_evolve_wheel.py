@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
-"""Apex-Forge 15-Agent Autonomous Self-Evolving Wheel Controller — Production v6.0 (v6.1 SubD Synced).
+"""Apex-Forge 15-Agent Autonomous Self-Evolving Wheel Controller — Production v6.1 (v6.1 SubD + Dedup Guard).
 
-Synced with v6.1 Showroom Architecture:
-  - Updated `PARAM_BOUNDS` and `ALLOWED_SURGICAL_FUNCS` to match v6.1 `wheel_design.py` exactly.
-  - Updated triangle budget cap to 65,000 tris for Catmull-Clark Level-2 SubD cast alloy rim.
-  - Updated Blind Vision Rubric for sleek circular sports tire, SubD U-fillet spoke joints,
-    distinct 3-material brake pads/hardware, and OUTSIDE/INSIDE sidewall typography.
+Upgrades:
+  - Added SHA-256 candidate deduplication (`seen_hashes`) so identical proposals across coders or
+    iterations are skipped in 0.001s instead of wasting 3+ minutes re-rendering the same wheel.
+  - Synced `PARAM_BOUNDS`, `ALLOWED_SURGICAL_FUNCS`, 65,000 tri cap, and Blind Vision Rubric with
+    v6.1 Hybrid SubD Cast Rim + 3-Material Brake Kit + Sleek Sports Tire.
 """
 
 from __future__ import annotations
 
 import argparse
 import ast
+import hashlib
 import json
 import math
 import os
@@ -662,6 +663,7 @@ def main() -> int:
 
     try:
         base_code = args.design.read_text(encoding="utf-8")
+        seen_hashes: set[str] = {hashlib.sha256(base_code.encode("utf-8")).hexdigest()}
         iter0_dir = work_root / "iter_0"
         ok, rep0, err0 = run_blender_build(args.engine, args.design, iter0_dir, args.tex_size, args.render_res, args.render_samples)
         if not ok:
@@ -728,6 +730,13 @@ def main() -> int:
                     failed_attempts.append(f"{tag} AST blocked: {safe_msg}")
                     history.append({"iteration": it, "coder": tag, "status": "AST_REJECTED", "reason": safe_msg})
                     continue
+
+                cand_hash = hashlib.sha256(cand_code.encode("utf-8")).hexdigest()
+                if cand_hash in seen_hashes:
+                    msg = f"Duplicate candidate skipped ({patch_note})"
+                    history.append({"iteration": it, "coder": tag, "status": "DUP_SKIPPED", "reason": msg})
+                    continue
+                seen_hashes.add(cand_hash)
 
                 audit_ok, audit_msg = run_prerun_code_audit(council, audit_snippet, patch_note, memory)
                 if not audit_ok:

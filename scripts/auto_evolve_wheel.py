@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Apex-Forge 15-Agent Autonomous Self-Evolving Wheel Controller — Production v5.4 (Forensic Verified).
+"""Apex-Forge 15-Agent Autonomous Self-Evolving Wheel Controller — Production v6.0 (v6.1 SubD Synced).
 
-Fixes applied from final line-by-line audit:
-  - Wired `math_audit` remaining triangle budget (`32000 - total_tris`) & live caliper clearance into A06 prompt (zero unused params).
-  - Listed all existing module helper functions in A06's surgical contract so A06 never removes valid helpers.
-  - Set `min_vis_gain = 2` to filter ±1 Vision LLM score jitter while promoting genuine visual improvements.
+Synced with v6.1 Showroom Architecture:
+  - Updated `PARAM_BOUNDS` and `ALLOWED_SURGICAL_FUNCS` to match v6.1 `wheel_design.py` exactly.
+  - Updated triangle budget cap to 65,000 tris for Catmull-Clark Level-2 SubD cast alloy rim.
+  - Updated Blind Vision Rubric for sleek circular sports tire, SubD U-fillet spoke joints,
+    distinct 3-material brake pads/hardware, and OUTSIDE/INSIDE sidewall typography.
 """
 
 from __future__ import annotations
@@ -43,23 +44,21 @@ FORBIDDEN_SHADER_CONSTS = {
 
 ALLOWED_SURGICAL_FUNCS = (
     "_build_tire",
+    "_sector_angles_for_ring",
     "_build_rim",
     "_build_brake_rotor",
     "_build_brake_caliper",
-    "_add_unified_forged_yspoke",
 )
 
 PARAM_BOUNDS: dict[str, tuple[float, float]] = {
-    "spoke_stem_width_root_m": (0.032, 0.044),
-    "spoke_stem_width_fork_m": (0.038, 0.050),
-    "spoke_arm_width_root_m": (0.016, 0.021),
-    "spoke_arm_width_tip_m": (0.018, 0.027),
-    "spoke_tip_angle_deg": (13.5, 18.5),
-    "spoke_thickness_m": (0.014, 0.018),
-    "spoke_concavity_m": (0.024, 0.035),
-    "tread_block_height_m": (0.0046, 0.0060),
-    "tread_channel_extra_depth_m": (0.0016, 0.0026),
-    "caliper_arc_deg": (60.0, 72.0),
+    "spoke_width_hub_m": (0.016, 0.023),
+    "spoke_width_mid_m": (0.013, 0.019),
+    "spoke_width_rim_m": (0.018, 0.026),
+    "spoke_thickness_hub_m": (0.016, 0.021),
+    "spoke_thickness_rim_m": (0.012, 0.017),
+    "spoke_concavity_m": (0.024, 0.036),
+    "tread_groove_depth_m": (0.0045, 0.0065),
+    "caliper_arc_deg": (60.0, 74.0),
     "rim_roughness": (0.14, 0.34),
     "rim_metallic": (0.85, 0.96),
 }
@@ -102,7 +101,6 @@ def extract_function_source(source_code: str, func_name: str) -> str | None:
 
 
 def apply_design_params_patch(source_code: str, patch: dict[str, Any]) -> tuple[bool, str, str, str]:
-    """Surgically replace DESIGN_PARAMS in Python AST with strictly bounded numeric/RGB updates."""
     try:
         tree = ast.parse(source_code)
     except SyntaxError as exc:
@@ -147,11 +145,6 @@ def apply_design_params_patch(source_code: str, patch: dict[str, Any]) -> tuple[
                     changed[k] = {"old": current_params[k], "new": rgb}
             except (TypeError, ValueError):
                 continue
-        elif k == "tread_blocks_around" and isinstance(v, (int, float)):
-            iv = int(max(40, min(56, round(float(v) / 4.0) * 4)))
-            if iv != int(current_params[k]):
-                updated[k] = iv
-                changed[k] = {"old": current_params[k], "new": iv}
 
     if not changed:
         return False, source_code, "No valid bounded DESIGN_PARAMS deltas proposed", ""
@@ -168,7 +161,6 @@ def apply_design_params_patch(source_code: str, patch: dict[str, Any]) -> tuple[
 
 
 def apply_function_patch(source_code: str, func_name: str, raw_func_code: str) -> tuple[bool, str, str, str]:
-    """Surgically replace one whitelisted top-level function in wheel_design.py with exact signature validation."""
     if func_name not in ALLOWED_SURGICAL_FUNCS:
         return False, source_code, f"Function '{func_name}' not in surgical whitelist", ""
 
@@ -276,7 +268,7 @@ def run_blind_vision_quorum(
     report: dict[str, Any],
     memory: list[dict[str, Any]],
 ) -> tuple[bool, int, list[dict[str, Any]]]:
-    """Squad 1 (3 unique Vision models): 100% BLIND defect-hunting rubric across all 4 bright studio views."""
+    """Squad 1 (3 unique Vision models): 100% BLIND commercial showroom evaluation."""
     views = [Path(p) for p in (report.get("renders") or []) if Path(p).is_file()]
     sheet = Path(report.get("contact_sheet") or "")
     imgs_by_prov = {
@@ -287,23 +279,23 @@ def run_blind_vision_quorum(
 
     def build_prompt(ag: AgentSlot) -> str:
         return (
-            f"You are {ag.role} ({ag.slot_id}), a brutal Lead Vehicle Artist from Forza Motorsport / Gran Turismo.\n"
-            "Inspect ONLY this bright-studio 2x2 defect-hunting contact sheet (NO math scores are given):\n"
-            "  - Top-Left: Hero 3/4 Front (charcoal tire tone, embossed sidewall markings, 3D tread blocks & shoulder lugs, unified forged Y-spokes, caliper)\n"
-            "  - Top-Right: EXTREME MACRO on Hub, Lug Bolts & Spoke-to-Hub Joints (inspect for clipping/awkward seams!)\n"
-            "  - Bottom-Left: Inboard Back 3/4 View (inspect 2-piece rotor back + bobbins + cooling vanes, red caliper, DARK SINTERED BRAKE PADS + GUNMETAL BACKING PLATES, LOWER CROSSOVER PIPE, INBOARD BRAIDED HOSE + BANJO BOLT, bleeder nipple!)\n"
+            f"You are {ag.role} ({ag.slot_id}), a ruthless Senior Automotive 3D Reviewer for CGTrader / Fab / Forza.\n"
+            "Inspect ONLY this bright-studio 2x2 contact sheet (NO math scores are given):\n"
+            "  - Top-Left: Hero 3/4 Front (sleek low-profile sports tire, embossed OUTSIDE text, smooth SubD twin-V cast alloy rim, caliper)\n"
+            "  - Top-Right: EXTREME MACRO on Hub, CNC Hex Lugs & Spoke-to-Hub Joints (must have organic smooth cast U-fillets, ZERO Lego seams!)\n"
+            "  - Bottom-Left: Inboard Back 3/4 View (embossed INSIDE text, 2-piece rotor + bobbins + cooling vanes, red cast caliper, GUNMETAL steel backing plates & pipes/hose, DARK SINTERED brake pads!)\n"
             "  - Bottom-Right: 50% Cross-Section Cutaway (tire bead seating, rim barrel, vented rotor vanes, brake pad & caliper clearance)\n\n"
-            "SCORE STRICTLY (0-100 = sum of 5 pillars, 0-20 each):\n"
-            "  1. Tire Realism, Markings & Tone (0-20): Readable charcoal rubber (NEVER crushed pitch-black void, NEVER shiny chrome) with embossed sidewall text, crisp 3D tread blocks, notched center rib, and anchored shoulder buttress lugs.\n"
-            "  2. Spoke-to-Hub & Spoke-to-Barrel Joints (0-20): Seamless unified forged Y-spokes blending cleanly into hub and barrel (ZERO crossing bars, ZERO protruding square stubs).\n"
-            "  3. Brake Pads & Caliper Plumbing (0-20): Red 6-piston caliper WITH visible dark sintered brake pads + gunmetal steel backing plates, guide pins, lower crossover pipe, inboard banjo bolt + curved braided hydraulic hose, and bleeder valve.\n"
-            "  4. 2-Piece Vented Rotor & Hardware (0-20): Dark anodized center hat, front/back floating bobbins, crisp cross-drilled holes + J-hook slots, 3D internal cooling vanes, solid center cap, 5 hex lugs, anchored valve stem.\n"
-            "  5. Overall Showroom Polish (0-20): Clean fitment in cutaway, realistic metallic/rubber contrast, zero floating or clipping parts.\n\n"
+            "SCORE HARSHLY LIKE A PAYING 3D BUYER (0-100 = sum of 5 pillars, 0-20 each):\n"
+            "  1. Sleek Sports Tire & Sidewall (0-20): Smooth circular low-profile silhouette (NO spiky tractor bumps), readable charcoal rubber, swept directional V-tread, crisp OUTSIDE (front) & INSIDE (back) embossed markings.\n"
+            "  2. Organic SubD Cast Alloy Rim (0-20): Seamless 1-piece rounded cast U-fillets at hub & barrel joints, crisp CNC hex lugs & center cap, liquid satin gunmetal (NO horizontal scanlines, NO blocky seams).\n"
+            "  3. Multi-Material Brake Kit (0-20): Smooth rounded red Brembo caliper WITH clearly distinct gunmetal steel backing plates, guide pins, crossover pipe, banjo + braided hose, AND dark sintered brake pads (NOT painted red!).\n"
+            "  4. 2-Piece Vented Rotor (0-20): Dark anodized center hat, front/back bobbins, smooth anti-aliased cross-drilled holes + J-hook slots, 3D cooling vanes.\n"
+            "  5. Commercial Showroom Polish (0-20): Clean cutaway fitment, realistic material contrast, zero floating or clipping parts.\n\n"
             "HARD PENALTY CAPS:\n"
-            "  - If tire is crushed pitch-black OR shiny chrome -> vision_score MUST be <= 50.\n"
-            "  - If spokes awkwardly clip/overlap at the hub or stick out with square caps -> vision_score MUST be <= 55.\n"
-            "  - If caliper-to-rotor gap is hollow/missing brake pads OR missing brake pipes -> vision_score MUST be <= 65.\n"
-            "  - Reserve 93+ ONLY for genuine AAA Forza-grade geometry, seamless joints, real pads, and full brake plumbing.\n\n"
+            "  - If brake pads or brake pipes are red instead of dark sintered / gunmetal -> vision_score MUST be <= 55.\n"
+            "  - If spoke joints look blocky/stair-stepped instead of smooth cast fillets -> vision_score MUST be <= 60.\n"
+            "  - If tire is pitch-black, shiny chrome, or spiky tractor-shaped -> vision_score MUST be <= 55.\n"
+            "  - Reserve 90+ ONLY for genuinely sellable CGTrader/Forza quality.\n\n"
             f"Historical defect rules:\n{mem_text}\n\n"
             "Respond ONLY with valid JSON:\n"
             '{"vision_score": <int 0-100>, "defects": [{"severity": "high|med|low", "part": "tire|rim|rotor|caliper", "issue": "...", "fix": "..."}]}'
@@ -339,7 +331,6 @@ def run_prerun_code_audit(
     patch_note: str,
     memory: list[dict[str, Any]],
 ) -> tuple[bool, str]:
-    """Squad 3 (6 unique Auditors): inspects the COMPLETE untruncated surgical patch/function."""
     auditors = council.squad("Squad-3-Auditors")
     if not auditors:
         return True, "No live auditors; AST + Layer-0 Blender gate active"
@@ -381,8 +372,8 @@ def run_prerun_code_audit(
 
 def _pick_target_function(vision_defects: list[dict[str, Any]], iteration: int) -> str:
     part_map = {
-        "rim": "_add_unified_forged_yspoke",
-        "spoke": "_add_unified_forged_yspoke",
+        "rim": "_sector_angles_for_ring",
+        "spoke": "_sector_angles_for_ring",
         "tire": "_build_tire",
         "rotor": "_build_brake_rotor",
         "caliper": "_build_brake_caliper",
@@ -393,7 +384,7 @@ def _pick_target_function(vision_defects: list[dict[str, Any]], iteration: int) 
         for key, fn in part_map.items():
             if key in p_str:
                 return fn
-    cycle = ("_add_unified_forged_yspoke", "_build_brake_caliper", "_build_tire", "_build_brake_rotor")
+    cycle = ("_sector_angles_for_ring", "_build_brake_caliper", "_build_tire", "_build_brake_rotor")
     return cycle[(iteration - 1) % len(cycle)]
 
 
@@ -407,22 +398,21 @@ def run_competitive_coders(
     memory: list[dict[str, Any]],
     iteration: int,
 ) -> list[tuple[AgentSlot, str, str, str]]:
-    """Surgical Squad-2: A04/A05 tune bounded DESIGN_PARAMS; A06 upgrades 1 exact AST-verified function."""
     agents = council.squad("Squad-2-Coders")
     if not agents:
         return []
     mem_text = "\n".join(f"- [{d.get('id')}] {d.get('rule')}" for d in memory[-8:])
     checks = math_audit.get("checks") or {}
-    cur_tris = int(checks.get("total_tris", 22000))
-    rem_tris = max(0, 32000 - cur_tris)
+    cur_tris = int(checks.get("total_tris", 52000))
+    rem_tris = max(0, 65000 - cur_tris)
     cal_clear = checks.get("caliper_to_rim_min_clearance_mm", "N/A")
 
     def call_coder(idx: int, ag: AgentSlot) -> tuple[AgentSlot, str | None, str, str, str | None]:
         if ag.slot_id in ("A04", "A05"):
             focus = (
-                "Focus on Y-spoke stem/arm muscularity, concavity, tip angle, and caliper sweep proportions."
+                "Focus on SubD twin-V spoke width taper, concavity, and caliper sweep proportions."
                 if ag.slot_id == "A04"
-                else "Focus on rim satin titanium/gunmetal color & roughness, Brembo caliper tone, and 3D tread block relief."
+                else "Focus on liquid satin gunmetal rim color & roughness, Brembo caliper red tone, and tread groove depth."
             )
             prompt = (
                 f"You are {ag.role} ({ag.slot_id}), a Forza/GT7 Automotive CAD Parameter Specialist.\n"
@@ -430,7 +420,7 @@ def run_competitive_coders(
                 "Propose a surgical `DESIGN_PARAMS` JSON update to elevate visual realism WITHOUT breaking 100/100 Math.\n\n"
                 f"CURRENT DESIGN_PARAMS:\n{json.dumps(design_params, indent=2)}\n\n"
                 f"ALLOWED BOUNDS:\n{json.dumps(PARAM_BOUNDS, indent=2)}\n"
-                "Also allowed: `rim_color_rgb` [r,g,b], `caliper_color_rgb` [r,g,b], `tread_blocks_around` (40/44/48/52/56).\n\n"
+                "Also allowed: `rim_color_rgb` [r,g,b], `caliper_color_rgb` [r,g,b].\n\n"
                 f"VISION DEFECTS:\n{json.dumps(vision_defects[:8], indent=2)}\n\n"
                 f"AVOID PAST FAILURES:\n{json.dumps(failed_attempts[-4:], indent=2)}\n\n"
                 'Respond ONLY with JSON: {"params": {<only keys to update>}, "rationale": "short reason"}'
@@ -452,16 +442,15 @@ def run_competitive_coders(
                 return ag, None, "", "", f"Could not extract {target_fn}()"
             prompt = (
                 f"You are {ag.role} ({ag.slot_id}), a Forza/GT7 Senior Blender 4.2.0 LTS Python CAD Engineer.\n"
-                f"Upgrade ONLY the single function `{target_fn}` to fix the Lead Artist's visual defects while preserving "
-                "all existing features, exact function signature, helper calls, 3-size ETRTO scaling (17/19/21\"), and zero collisions.\n\n"
-                f"LIVE TELEMETRY: current_tris={cur_tris} (remaining budget <= {rem_tris} tris to stay under 32,000 cap) | "
+                f"Upgrade ONLY the single function `{target_fn}` to fix the Vision Reviewer's defects while preserving "
+                "all existing features, exact function signature, 3-size ETRTO scaling (17/19/21\"), zero collisions, and 3-material caliper slots.\n\n"
+                f"LIVE TELEMETRY: current_tris={cur_tris} (remaining budget <= {rem_tris} tris under 65,000 cap) | "
                 f"caliper_to_rim_clearance={cal_clear} mm (must stay >= 4.0 mm).\n\n"
                 "HARD CONTRACT:\n"
                 f"1. Keep the EXACT signature of `def {target_fn}(...)`.\n"
-                "2. Do NOT remove any existing sub-parts (brake pads, backing plates, guide pins, spring clip, brake pipes, braided hose, cooling vanes, tread blocks, buttress lugs, valve stem).\n"
-                "3. Allowed existing module helpers: `_assign_mat`, `_add_closed_cylinder`, `_add_curved_arc_slab`, `_add_curved_pipe`, "
-                "`_add_radial_valve_stem`, `_add_tread_block`, `_add_shoulder_buttress_lug`, `_add_clean_box_uv`, `_spoke_x_and_ht`, "
-                "`_sweep_sculpted_strut`, `_add_unified_forged_yspoke`, `DESIGN_PARAMS`, `math`, `bmesh`, `bpy`, `Vector`.\n"
+                "2. Preserve all 3 material slots on `Brake_Caliper` (append BEFORE `bm.to_mesh()`), SubD cast rim fillets, CNC hex lugs, cooling vanes, brake pads, and pipes.\n"
+                "3. Allowed existing helpers: `_assign_mat`, `_eval_subd_to_bmesh`, `_add_closed_cylinder`, `_add_cnc_hex_lug`, "
+                "`_add_curved_arc_slab`, `_add_curved_pipe`, `_add_radial_valve_stem`, `_add_clean_box_uv`, `_sector_angles_for_ring`, `DESIGN_PARAMS`, `math`, `bmesh`, `bpy`, `Vector`.\n"
                 "4. NO `use_auto_smooth`, NO boolean modifiers, NO extra mesh objects.\n\n"
                 f"REGRESSION RULES:\n{mem_text}\n\n"
                 f"VISION DEFECTS:\n{json.dumps(vision_defects[:8], indent=2)}\n\n"
@@ -569,6 +558,7 @@ def upload_to_hf_vault(out_dir: Path, part_code: str, vault_name: str, champion:
                 "webp_glb": f"parts/wheels/{part_code}/champion_wheel_webp.glb",
                 "design_py": f"parts/wheels/{part_code}/champion_wheel_design.py",
                 "contact_sheet": f"parts/wheels/{part_code}/renders/00_contact_sheet_2x2.png",
+                "marketplace_hero": f"parts/wheels/{part_code}/renders/05_marketplace_hero_clean.png",
             },
             "updated_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         }
@@ -647,7 +637,7 @@ def main() -> int:
     p.add_argument("--out-dir", type=Path, default=Path("output_champion"))
     p.add_argument("--part-code", default="WHL-001")
     p.add_argument("--hf-vault-name", default="")
-    p.add_argument("--max-iterations", type=int, default=3)
+    p.add_argument("--max-iterations", type=int, default=0)
     p.add_argument("--max-minutes", type=int, default=70)
     p.add_argument("--tex-size", type=int, default=2048)
     p.add_argument("--render-res", type=int, default=768)

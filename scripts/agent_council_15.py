@@ -1,16 +1,12 @@
 #!/usr/bin/env python3
-"""Apex-Forge True 15-Agent Multi-Provider Orchestrator — Production v4.7 (Fast + Reliable).
+"""Apex-Forge True 15-Agent Multi-Provider Orchestrator — Production v4.9 (429-Resilient + Reserve-Safe).
 
-Live-tuned upgrades:
-  - Adds Cohere `command-a-vision-*` into Vision Pool with native Cohere v2 image_url support.
-  - Excludes Cohere `translate` models from code auditor roles.
-  - Smart Provider Circuit Breaker: disables a provider on HTTP 401/402/403 OR 4 consecutive
-    transport/HTTP failures with 0 successes so dead providers stop stalling the pipeline.
-  - Fast role-aware timeouts (45s for Vision/Auditors/Tribunal, 100s for Coders) + max 2 swaps
-    per call so reserve models are never exhausted before Squad-4 runs.
-  - Allows up to 16384 output tokens on Groq coders (stops Qwen3 mid-function truncation).
-  - Rejects reasoning-only outputs that become empty after stripping `<think>` blocks.
-  - Compact JPEG contact sheet + `Last Error` column in Attendance Table.
+Upgrades from live attendance audit:
+  - Separates HTTP 429 rate-limits (threshold=8) from hard transport/network errors (threshold=4)
+    so one rate-limited OpenRouter free vision model never disables healthy OpenRouter text models.
+  - Deprioritizes 429-prone `pro-preview` Google models behind fast Flash models; filters 404 aliases.
+  - Caps Squad-2 coder swaps to 1 per call so Squad-3 & Squad-4 retain reserve models.
+  - Records explicit errors on exhausted slots instead of hiding them as `ASSIGNED_IDLE`.
 """
 
 from __future__ import annotations
@@ -28,15 +24,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-USER_AGENT = "ApexForge-15Agent/4.7"
+USER_AGENT = "ApexForge-15Agent/4.9"
 
 SLOT_BLUEPRINT: list[tuple[str, str, str, bool]] = [
     ("A01", "Squad-1-Vision", "Silhouette & Proportion Vision Scanner", True),
-    ("A02", "Squad-1-Vision", "Zebra Class-A & Material Vision Scanner", True),
-    ("A03", "Squad-1-Vision", "Cutaway & Clearance Vision Scanner", True),
-    ("A04", "Squad-2-Coders", "Spoke & Rim Sculpting Coder", False),
-    ("A05", "Squad-2-Coders", "Tire Sidewall & Profile Coder", False),
-    ("A06", "Squad-2-Coders", "Brake Rotor & Caliper Coder", False),
+    ("A02", "Squad-1-Vision", "Hub-Spoke Joint & Tire Vision Scanner", True),
+    ("A03", "Squad-1-Vision", "Inboard Brake & Cutaway Vision Scanner", True),
+    ("A04", "Squad-2-Coders", "Spoke & Proportions Parametric Tuner", False),
+    ("A05", "Squad-2-Coders", "Material, Tread & Caliper Parametric Tuner", False),
+    ("A06", "Squad-2-Coders", "Surgical Single-Function CAD Architect", False),
     ("A07", "Squad-3-Auditors", "Blender 4.2 API Compliance Auditor", False),
     ("A08", "Squad-3-Auditors", "ETRTO Multi-Size Math Auditor", False),
     ("A09", "Squad-3-Auditors", "Clearance & Collision Risk Auditor", False),
@@ -80,7 +76,6 @@ class AgentSlot:
 
 
 def strip_think_blocks(text: str) -> str:
-    """Remove closed `<think>...</think>` AND truncated unclosed `<think>...` traces."""
     cleaned = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL | re.IGNORECASE)
     cleaned = re.sub(r"<think>.*$", "", cleaned, flags=re.DOTALL | re.IGNORECASE)
     return cleaned.strip()
@@ -118,8 +113,6 @@ def _pick_compact_images(images: list[Path] | None) -> list[Path]:
 
 
 class TransportError(RuntimeError):
-    """Raised for network, timeout, or HTTP failures (eligible for provider circuit breaker)."""
-
     def __init__(self, message: str, status_code: int | None = None) -> None:
         super().__init__(message)
         self.status_code = status_code
@@ -129,7 +122,7 @@ def http_json(
     url: str,
     payload: dict[str, Any] | None = None,
     headers: dict[str, str] | None = None,
-    timeout: int = 45,
+    timeout: int = 50,
     retries: int = 1,
 ) -> Any:
     hdrs = {"Content-Type": "application/json", "User-Agent": USER_AGENT}
@@ -177,7 +170,7 @@ class MultiProviderCouncil:
         self.dead_models: set[tuple[str, str]] = set()
         self.dead_providers: set[str] = set()
         self._prov_stats: dict[str, dict[str, int]] = {
-            p: {"ok": 0, "consec_err": 0} for p in self.keys
+            p: {"ok": 0, "consec_hard_err": 0, "consec_429": 0} for p in self.keys
         }
         self._pool_lock = threading.Lock()
         self.roster: list[AgentSlot] = []
@@ -189,6 +182,7 @@ class MultiProviderCouncil:
         bad = (
             "embedding", "aqa", "imagen", "veo", "tts", "audio", "robotics", "customtools",
             "thinking-exp", "image", "computer-use", "deep-research", "learnlm", "live", "transcribe",
+            "gemini-2.5-flash-lite", "pro-preview",
         )
         for m in (data.get("models") or []):
             methods = m.get("supportedGenerationMethods") or []
@@ -197,8 +191,8 @@ class MultiProviderCouncil:
                 if not any(b in short.lower() for b in bad):
                     valid.append(short)
         prefs = (
-            "gemini-2.5-flash", "gemini-flash-lite-latest", "gemini-2.5-flash-lite",
-            "gemini-2.0-flash", "gemini-2.5-pro", "gemini-3-flash", "gemini-2.0-flash-lite",
+            "gemini-flash-lite-latest", "gemini-2.5-flash", "gemini-3-flash",
+            "gemini-flash-latest", "gemini-2.0-flash", "gemini-2.5-pro",
         )
         ordered: list[str] = []
         for p in prefs:
@@ -224,7 +218,7 @@ class MultiProviderCouncil:
             if any(v in low for v in ("vision", "llama-4-scout", "llama-4-maverick")):
                 vis.append(mid)
             txt.append(mid)
-        prefs = ("qwen", "llama-3.3-70b", "gpt-oss-120b", "gpt-oss-20b", "deepseek", "llama-4", "llama-3.1")
+        prefs = ("llama-3.3-70b", "gpt-oss-120b", "qwen", "llama-4", "gpt-oss-20b", "llama-3.1")
         txt.sort(key=lambda x: next((i for i, p in enumerate(prefs) if p in x.lower()), 99))
         return vis[:4], txt[:8], f"OK (vision={len(vis[:4])}, text={len(txt[:8])})"
 
@@ -236,7 +230,10 @@ class MultiProviderCouncil:
             retries=1,
         )
         vis, txt = [], []
-        bad = ("embed", "audio", "tts", "whisper", "guard", "safeguard", "flux", "sdxl", "rerank", "moderation", "image-gen")
+        bad = (
+            "embed", "audio", "tts", "whisper", "guard", "safeguard", "flux", "sdxl",
+            "rerank", "moderation", "image-gen", "prime-intellect", "recursive/flint", "particle-1",
+        )
         for m in (data.get("data") or []):
             mid = str(m.get("id") or "")
             low = mid.lower()
@@ -250,8 +247,8 @@ class MultiProviderCouncil:
             if "image" in in_mods or "vl" in low or "vision" in low or "gemini" in low or "gemma-4" in low:
                 vis.append(mid)
             txt.append(mid)
-        prefs_vis = ("gemma", "qwen", "llama", "gemini", "mistral")
-        prefs_txt = ("qwen", "deepseek", "llama", "gemma", "nemotron", "mistral")
+        prefs_vis = ("nemotron-3.5-super-vl", "gemma", "qwen", "llama", "mistral")
+        prefs_txt = ("nemotron-3-ultra", "nemotron-3.5-super", "gemma", "qwen", "llama", "mistral")
         vis.sort(key=lambda x: (1 if ("reasoning" in x.lower() or "omni" in x.lower()) else 0, next((i for i, p in enumerate(prefs_vis) if p in x.lower()), 99)))
         txt.sort(key=lambda x: (1 if ("reasoning" in x.lower() or "omni" in x.lower()) else 0, next((i for i, p in enumerate(prefs_txt) if p in x.lower()), 99)))
         return vis[:8], txt[:14], f"OK (vision={len(vis[:8])}, text={len(txt[:14])})"
@@ -299,7 +296,7 @@ class MultiProviderCouncil:
                     vis.append(mid)
                 else:
                     txt.append(mid)
-        prefs = ("command-a-03", "command-a-plus", "command-a-reasoning", "command-r-plus", "command-r")
+        prefs = ("command-a-03", "command-r-plus", "command-r", "command-a-reasoning", "command-a-plus")
         txt.sort(key=lambda x: next((i for i, p in enumerate(prefs) if p in x.lower()), 99))
         vis.sort(key=lambda x: 0 if "command-a-vision" in x.lower() else 1)
         return vis[:3], txt[:6], f"OK (vision={len(vis[:3])}, text={len(txt[:6])})"
@@ -343,12 +340,12 @@ class MultiProviderCouncil:
                             out.append(pair)
             return out
 
-        self.vision_pool = interleave(per_prov_vis, ["google", "cohere", "openrouter", "nvidia", "groq"])
-        self.text_pool = interleave(per_prov_txt, ["groq", "cohere", "google", "openrouter", "nvidia"])
+        self.vision_pool = interleave(per_prov_vis, ["cohere", "google", "openrouter", "nvidia", "groq"])
+        self.text_pool = interleave(per_prov_txt, ["cohere", "groq", "google", "openrouter", "nvidia"])
         self.used_models.clear()
         self.dead_models.clear()
         self.dead_providers.clear()
-        self._prov_stats = {p: {"ok": 0, "consec_err": 0} for p in self.keys}
+        self._prov_stats = {p: {"ok": 0, "consec_hard_err": 0, "consec_429": 0} for p in self.keys}
         self.roster = []
 
         for slot_id, squad, role, needs_vis in SLOT_BLUEPRINT:
@@ -365,30 +362,37 @@ class MultiProviderCouncil:
 
     def _record_provider_ok(self, prov: str) -> None:
         with self._pool_lock:
-            st = self._prov_stats.setdefault(prov, {"ok": 0, "consec_err": 0})
+            st = self._prov_stats.setdefault(prov, {"ok": 0, "consec_hard_err": 0, "consec_429": 0})
             st["ok"] += 1
-            st["consec_err"] = 0
+            st["consec_hard_err"] = 0
+            st["consec_429"] = 0
 
-    def _record_provider_fail(self, prov: str, is_transport: bool, fatal_http: bool) -> bool:
-        """Update provider health and trip circuit breaker on 401/402/403 OR 4 consec transport fails with 0 OKs."""
+    def _record_provider_fail(self, prov: str, is_transport: bool, fatal_http: bool, status_code: int | None) -> bool:
         with self._pool_lock:
-            st = self._prov_stats.setdefault(prov, {"ok": 0, "consec_err": 0})
+            st = self._prov_stats.setdefault(prov, {"ok": 0, "consec_hard_err": 0, "consec_429": 0})
             if fatal_http:
                 if prov not in self.dead_providers:
                     self.dead_providers.add(prov)
-                    print(f"  [CIRCUIT-BREAKER] Provider '{prov}' disabled (HTTP 401/402/403)", flush=True)
+                    print(f"  [CIRCUIT-BREAKER] Provider '{prov}' disabled (HTTP {status_code})", flush=True)
                 return True
-            if is_transport:
-                st["consec_err"] += 1
-                if st["ok"] == 0 and st["consec_err"] >= 4:
+            if is_transport and status_code == 429:
+                st["consec_429"] += 1
+                if st["ok"] == 0 and st["consec_429"] >= 8:
                     if prov not in self.dead_providers:
                         self.dead_providers.add(prov)
-                        print(f"  [CIRCUIT-BREAKER] Provider '{prov}' disabled (4 consecutive failures, 0 successes)", flush=True)
+                        print(f"  [CIRCUIT-BREAKER] Provider '{prov}' disabled (8 consecutive 429s, 0 successes)", flush=True)
+                    return True
+                return False
+            if is_transport and status_code != 404:
+                st["consec_hard_err"] += 1
+                if st["ok"] == 0 and st["consec_hard_err"] >= 4:
+                    if prov not in self.dead_providers:
+                        self.dead_providers.add(prov)
+                        print(f"  [CIRCUIT-BREAKER] Provider '{prov}' disabled (4 consecutive hard failures, 0 successes)", flush=True)
                     return True
             return False
 
     def _hot_swap_slot(self, slot: AgentSlot) -> bool:
-        """Atomically swap a failing slot to an UNUSED unique model, preferring another healthy provider."""
         with self._pool_lock:
             old_pair = (slot.provider, slot.model)
             self.dead_models.add(old_pair)
@@ -433,7 +437,7 @@ class MultiProviderCouncil:
                         "data": base64.b64encode(ip.read_bytes()).decode("ascii"),
                     }
                 })
-            eff_max = max_tokens if ("2.5" in mod or "gemini-3" in mod) else min(max_tokens, 8192)
+            eff_max = max_tokens if ("2.5" in mod or "gemini-3" in mod or "latest" in mod) else min(max_tokens, 8192)
             gen_cfg: dict[str, Any] = {"temperature": 0.25, "maxOutputTokens": eff_max}
             if expect_json:
                 gen_cfg["responseMimeType"] = "application/json"
@@ -541,15 +545,18 @@ class MultiProviderCouncil:
         if stagger_s > 0.0:
             time.sleep(stagger_s)
 
-        timeout_s = 100 if (slot.squad == "Squad-2-Coders" or max_tokens > 4096) else 45
-        last_exc: Exception | None = None
+        is_surgical_coder = slot.slot_id == "A06"
+        timeout_s = 110 if (is_surgical_coder or max_tokens > 4096) else 50
+        max_fail_swaps = 1 if slot.squad == "Squad-2-Coders" else 2
         fail_swaps = 0
-        max_fail_swaps = 2
+        last_exc: Exception | None = None
 
         while True:
             if slot.provider in self.dead_providers:
                 if not self._hot_swap_slot(slot):
-                    raise RuntimeError(f"No healthy reserve models left for {slot.slot_id}")
+                    msg = f"Provider '{slot.provider}' circuit-broken & reserve exhausted"
+                    slot.record_err(msg)
+                    raise RuntimeError(msg)
 
             prov, mod = slot.provider, slot.model
             t0 = time.time()
@@ -569,8 +576,9 @@ class MultiProviderCouncil:
             except Exception as exc:
                 last_exc = exc
                 is_transport = isinstance(exc, TransportError)
-                fatal_http = isinstance(exc, TransportError) and exc.status_code in (401, 402, 403)
-                self._record_provider_fail(prov, is_transport=is_transport, fatal_http=fatal_http)
+                sc = exc.status_code if isinstance(exc, TransportError) else None
+                fatal_http = sc in (401, 402, 403)
+                self._record_provider_fail(prov, is_transport=is_transport, fatal_http=fatal_http, status_code=sc)
                 slot.record_err(str(exc))
                 if fail_swaps < max_fail_swaps and self._hot_swap_slot(slot):
                     fail_swaps += 1

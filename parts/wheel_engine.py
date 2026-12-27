@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
-"""Apex-Forge Locked Wheel Engine (Blender 4.2.0 LTS) — Production v5.0 (Photoreal PBR + Zero-Chrome Lock).
+"""Apex-Forge Locked Wheel Engine (Blender 4.2.0 LTS) — Production v5.3 (Embossed Sidewall + Functional Rig).
 
-Key fixes from live 3dviewer.net inspection:
-  - Eliminated SeparateColor ambiguity: uses direct Albedo, direct grayscale Roughness map,
-    unlinked scalar Metallic (strictly 0.0 on Tire_Rubber), and direct Normal map so GLB,
-    WebP-GLB, FBX, and Blender Cycles all render 100% identically with ZERO chrome tire artifacts.
-  - Added Layer-0 deterministic `TIRE_CHROME_OR_GLOSS` audit check.
-  - Upgraded Brake Rotor PBR to true 2-piece design (dark anodized hat + brushed iron disc +
-    54 high-contrast cross-drilled holes + 6 curved J-hook slots).
-  - Upgraded Tire PBR to matte vulcanized charcoal rubber with sidewall concentric mold ribs,
-    deep groove crevice darkening, and C1-periodic directional sipe normals.
+Upgrades:
+  - Pure-NumPy 5x7 embossed sidewall typography (`APEX SPORT`, dynamic ETRTO size e.g. `245/40 ZR19 98Y`,
+    `OUTSIDE`, `TREADWEAR 220`, `ROTATION ->`) centered inside Michelin-style velvet sidewall bands on
+    both outboard (v=0.262) and inboard (v=0.738, 180-deg oriented) sidewalls.
+  - Removed fake painted tread channel stripes so real 3D carved water channels and 3D blocks carry
+    crisp micro-sipes without UV misalignment.
+  - Attaches functional spin hierarchy (`Wheel_Spin_Pivot` for rotating Tire/Rim/Rotor vs
+    `Brake_Static_Assembly` for stationary Caliper/Pads/Pipes) and exports both parents to FBX & GLB.
 """
 
 from __future__ import annotations
@@ -29,7 +28,14 @@ from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 
 
-def _make_etrto_spec(label: str, width_m: float, aspect: float, rim_in: float, rim_w_in: float) -> dict[str, Any]:
+def _make_etrto_spec(
+    label: str,
+    sidewall_code: str,
+    width_m: float,
+    aspect: float,
+    rim_in: float,
+    rim_w_in: float,
+) -> dict[str, Any]:
     rim_bead_dia = round(rim_in * 0.0254, 4)          # DATASHEET
     rim_width = round(rim_w_in * 0.0254, 4)           # DATASHEET
     flange_h = 0.0173                                 # DATASHEET: ETRTO J-contour flange height
@@ -40,6 +46,7 @@ def _make_etrto_spec(label: str, width_m: float, aspect: float, rim_in: float, r
     rotor_outer_r = round(rim_barrel_in_r - 0.044, 5) # FORMULA
     return {
         "label": label,
+        "sidewall_code": sidewall_code,
         "tire_width_m": width_m,
         "aspect_ratio": aspect,
         "rim_bead_dia_m": rim_bead_dia,
@@ -57,12 +64,13 @@ def _make_etrto_spec(label: str, width_m: float, aspect: float, rim_in: float, r
 
 
 ETRTO_PROFILES: dict[str, dict[str, Any]] = {
-    "17": _make_etrto_spec("215/45 R17 on 7.5J x 17", 0.2150, 0.45, 17.0, 7.5),
-    "19": _make_etrto_spec("245/40 R19 on 8.5J x 19", 0.2450, 0.40, 19.0, 8.5),
-    "21": _make_etrto_spec("285/30 R21 on 10.0J x 21", 0.2850, 0.30, 21.0, 10.0),
+    "17": _make_etrto_spec("215/45 R17 on 7.5J x 17", "215/45 ZR17 91Y", 0.2150, 0.45, 17.0, 7.5),
+    "19": _make_etrto_spec("245/40 R19 on 8.5J x 19", "245/40 ZR19 98Y", 0.2450, 0.40, 19.0, 8.5),
+    "21": _make_etrto_spec("285/30 R21 on 10.0J x 21", "285/30 ZR21 100Y", 0.2850, 0.30, 21.0, 10.0),
 }
 
 REQUIRED_PARTS = ("Tire_Rubber", "Rim_Alloy", "Brake_Rotor", "Brake_Caliper")
+RIG_EMPTIES = ("Wheel_Spin_Pivot", "Brake_Static_Assembly")
 FORBIDDEN_COLLISION_PAIRS = (
     ("Rim_Alloy", "Brake_Caliper"),
     ("Rim_Alloy", "Brake_Rotor"),
@@ -70,6 +78,93 @@ FORBIDDEN_COLLISION_PAIRS = (
     ("Tire_Rubber", "Brake_Caliper"),
     ("Tire_Rubber", "Brake_Rotor"),
 )
+
+# Compact 5x7 uppercase bitmap font (top-to-bottom rows, 0 extra dependencies)
+FONT_5X7: dict[str, tuple[str, ...]] = {
+    "A": ("01110", "10001", "10001", "11111", "10001", "10001", "10001"),
+    "B": ("11110", "10001", "10001", "11110", "10001", "10001", "11110"),
+    "C": ("01110", "10001", "10000", "10000", "10000", "10001", "01110"),
+    "D": ("11110", "10001", "10001", "10001", "10001", "10001", "11110"),
+    "E": ("11111", "10000", "10000", "11110", "10000", "10000", "11111"),
+    "F": ("11111", "10000", "10000", "11110", "10000", "10000", "10000"),
+    "G": ("01110", "10001", "10000", "10111", "10001", "10001", "01110"),
+    "H": ("10001", "10001", "10001", "11111", "10001", "10001", "10001"),
+    "I": ("01110", "00100", "00100", "00100", "00100", "00100", "01110"),
+    "J": ("00111", "00010", "00010", "00010", "10010", "10010", "01100"),
+    "K": ("10001", "10010", "10100", "11000", "10100", "10010", "10001"),
+    "L": ("10000", "10000", "10000", "10000", "10000", "10000", "11111"),
+    "M": ("10001", "11011", "10101", "10101", "10001", "10001", "10001"),
+    "N": ("10001", "11001", "10101", "10011", "10001", "10001", "10001"),
+    "O": ("01110", "10001", "10001", "10001", "10001", "10001", "01110"),
+    "P": ("11110", "10001", "10001", "11110", "10000", "10000", "10000"),
+    "Q": ("01110", "10001", "10001", "10001", "10101", "10010", "01101"),
+    "R": ("11110", "10001", "10001", "11110", "10100", "10010", "10001"),
+    "S": ("01111", "10000", "10000", "01110", "00001", "00001", "11110"),
+    "T": ("11111", "00100", "00100", "00100", "00100", "00100", "00100"),
+    "U": ("10001", "10001", "10001", "10001", "10001", "10001", "01110"),
+    "V": ("10001", "10001", "10001", "10001", "10001", "01010", "00100"),
+    "W": ("10001", "10001", "10001", "10101", "10101", "11011", "10001"),
+    "X": ("10001", "10001", "01010", "00100", "01010", "10001", "10001"),
+    "Y": ("10001", "10001", "01010", "00100", "00100", "00100", "00100"),
+    "Z": ("11111", "00001", "00010", "00100", "01000", "10000", "11111"),
+    "0": ("01110", "10011", "10101", "10101", "11001", "10001", "01110"),
+    "1": ("00100", "01100", "00100", "00100", "00100", "00100", "01110"),
+    "2": ("01110", "10001", "00001", "00110", "01000", "10000", "11111"),
+    "3": ("11110", "00001", "00001", "01110", "00001", "00001", "11110"),
+    "4": ("00010", "00110", "01010", "10010", "11111", "00010", "00010"),
+    "5": ("11111", "10000", "11110", "00001", "00001", "10001", "01110"),
+    "6": ("01110", "10000", "11110", "10001", "10001", "10001", "01110"),
+    "7": ("11111", "00001", "00010", "00100", "01000", "01000", "01000"),
+    "8": ("01110", "10001", "10001", "01110", "10001", "10001", "01110"),
+    "9": ("01110", "10001", "10001", "01111", "00001", "00001", "01110"),
+    "/": ("00001", "00010", "00010", "00100", "01000", "01000", "10000"),
+    "-": ("00000", "00000", "00000", "11111", "00000", "00000", "00000"),
+    ">": ("10000", "01000", "00100", "00010", "00100", "01000", "10000"),
+    ".": ("00000", "00000", "00000", "00000", "00000", "01100", "01100"),
+    " ": ("00000", "00000", "00000", "00000", "00000", "00000", "00000"),
+}
+
+
+def _render_sidewall_text_mask(w: int, h: int, text: str) -> np.ndarray:
+    """Stamp crisp embossed sidewall markings into both outboard (v=0.262) & inboard (v=0.738) bands."""
+    mask = np.zeros((h, w), dtype=np.float32)
+    sx = max(1, round(w / 1024))
+    sy = max(2, round((h / 1024) * 3))
+    char_w = 5 * sx
+    char_h = 7 * sy
+    step_x = char_w + max(2, sx + 1)
+
+    upper = text.upper()
+    strip_w = len(upper) * step_x
+    strip = np.zeros((char_h, strip_w), dtype=np.float32)
+    for idx, ch in enumerate(upper):
+        glyph = FONT_5X7.get(ch, FONT_5X7[" "])
+        x0 = idx * step_x
+        for r_idx, row_bits in enumerate(glyph):
+            # Blender pixel buffer row 0 is bottom -> flip glyph row order so text is upright
+            y0 = (6 - r_idx) * sy
+            for c_idx, bit in enumerate(row_bits):
+                if bit == "1":
+                    strip[y0 : y0 + sy, x0 + c_idx * sx : x0 + (c_idx + 1) * sx] = 1.0
+
+    # Slight 3x3 smoothing for clean beveled normal slopes on raised rubber letters
+    smooth_strip = (
+        strip * 0.52
+        + (np.roll(strip, 1, axis=0) + np.roll(strip, -1, axis=0) + np.roll(strip, 1, axis=1) + np.roll(strip, -1, axis=1)) * 0.12
+    )
+    smooth_strip = np.clip(smooth_strip, 0.0, 1.0)
+
+    def _stamp_band(v_center: float, flip_180: bool) -> None:
+        pat = smooth_strip[::-1, ::-1] if flip_180 else smooth_strip
+        r_start = max(0, min(h - char_h, int(round(v_center * h)) - char_h // 2))
+        for copy_idx in range(2):
+            c_start = (copy_idx * (w // 2) + (w // 2 - strip_w) // 2) % w
+            cols = (np.arange(strip_w) + c_start) % w
+            mask[r_start : r_start + char_h, cols] = np.maximum(mask[r_start : r_start + char_h, cols], pat)
+
+    _stamp_band(0.262, flip_180=False)  # Outboard (-X) sidewall: upright left-to-right at top
+    _stamp_band(0.738, flip_180=True)   # Inboard (+X) sidewall: upright when viewed from back
+    return mask
 
 
 def parse_args() -> argparse.Namespace:
@@ -80,7 +175,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--hero-size", default="19", choices=("17", "19", "21"))
     p.add_argument("--fuzz-all-sizes", action="store_true")
     p.add_argument("--tex-size", type=int, default=2048, choices=(1024, 2048, 4096))
-    p.add_argument("--render-res", type=int, default=640)
+    p.add_argument("--render-res", type=int, default=768)
     p.add_argument("--render-samples", type=int, default=28)
     p.add_argument("--skip-renders", action="store_true")
     return p.parse_args(argv)
@@ -91,6 +186,27 @@ def reset_scene() -> None:
     scene = bpy.context.scene
     scene.unit_settings.system = "METRIC"
     scene.unit_settings.scale_length = 1.0
+
+
+def attach_functional_rig() -> None:
+    """Organize parts under functional spin/static empties (Zero transform change, 1-click X-axis spin)."""
+    spin_pivot = bpy.data.objects.new("Wheel_Spin_Pivot", None)
+    spin_pivot.empty_display_type = "ARROWS"
+    spin_pivot.empty_display_size = 0.12
+    bpy.context.scene.collection.objects.link(spin_pivot)
+
+    brake_static = bpy.data.objects.new("Brake_Static_Assembly", None)
+    brake_static.empty_display_type = "PLAIN_AXES"
+    brake_static.empty_display_size = 0.10
+    bpy.context.scene.collection.objects.link(brake_static)
+
+    for pname in ("Tire_Rubber", "Rim_Alloy", "Brake_Rotor"):
+        obj = bpy.data.objects.get(pname)
+        if obj:
+            obj.parent = spin_pivot
+    cal = bpy.data.objects.get("Brake_Caliper")
+    if cal:
+        cal.parent = brake_static
 
 
 def build_revolved_mesh(
@@ -193,7 +309,6 @@ def make_pbr_image_material(
     coat_roughness: float = 0.16,
     specular_ior: float = 0.50,
 ) -> bpy.types.Material:
-    """Universal GLB + FBX + Cycles PBR Principled BSDF (direct maps, unlinked scalar Metallic)."""
     mat = bpy.data.materials.new(name=name)
     mat.use_nodes = True
     nt = mat.node_tree
@@ -215,7 +330,6 @@ def make_pbr_image_material(
     tex_rgh.location = (-360, -40)
     nt.links.new(tex_rgh.outputs["Color"], bsdf.inputs["Roughness"])
 
-    # Unlinked scalar Metallic guarantees glTF metallicFactor is exact (0.0 for rubber -> zero chrome!)
     bsdf.inputs["Metallic"].default_value = float(metallic_val)
 
     if "Specular IOR Level" in bsdf.inputs:
@@ -240,67 +354,88 @@ def make_pbr_image_material(
 
 def make_lightweight_fuzz_materials() -> dict[str, bpy.types.Material]:
     mats: dict[str, bpy.types.Material] = {}
-    for pname in REQUIRED_PARTS:
+    for pname in (*REQUIRED_PARTS, "Brake_Hardware", "Brake_Pad_Friction"):
         mat = bpy.data.materials.new(name=f"Fuzz_{pname}")
         mat.use_nodes = True
         bsdf = mat.node_tree.nodes.get("Principled BSDF")
         if bsdf and pname == "Tire_Rubber":
             bsdf.inputs["Metallic"].default_value = 0.0
-            bsdf.inputs["Roughness"].default_value = 0.88
+            bsdf.inputs["Roughness"].default_value = 0.72
             if "Coat Weight" in bsdf.inputs:
                 bsdf.inputs["Coat Weight"].default_value = 0.0
         mats[pname] = mat
     return mats
 
 
-def synthesize_wheel_materials(tex_dir: Path, tex_size: int, style_cfg: dict[str, Any]) -> dict[str, bpy.types.Material]:
+def synthesize_wheel_materials(
+    tex_dir: Path,
+    tex_size: int,
+    style_cfg: dict[str, Any],
+    spec: dict[str, Any],
+) -> dict[str, bpy.types.Material]:
     tex_dir.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(42)
 
-    # 1) Tire Rubber — Vulcanized Matte Charcoal (Metallic=0.0, Roughness=0.84..0.95, Coat=0.0)
+    # 1) Tire Rubber — Vulcanized Charcoal + Real Embossed Sidewall Markings + Tread Micro-Sipes
     w, h = tex_size, tex_size // 2
     u = np.linspace(0.0, 1.0, w, endpoint=False, dtype=np.float32)[None, :]
     v = np.linspace(0.0, 1.0, h, endpoint=False, dtype=np.float32)[:, None]
 
-    tread_mask = ((v >= 0.34) & (v <= 0.66)).astype(np.float32)
-    sidewall_mask = (((v >= 0.14) & (v <= 0.31)) | ((v >= 0.69) & (v <= 0.86))).astype(np.float32)
-
-    # Deep circumferential channel darkening + asymmetric directional chevron sipes
-    chan = np.zeros((h, w), dtype=np.float32)
-    for vc in (0.395, 0.462, 0.538, 0.605):
-        chan = np.maximum(chan, np.exp(-((v - vc) / 0.0085) ** 2))
+    tread_mask = ((v >= 0.32) & (v <= 0.68)).astype(np.float32)
     v_sym = np.abs(v - 0.50)
-    chevron = 0.5 + 0.5 * np.sin(2.0 * np.pi * (48.0 * u - 3.2 * v_sym))
-    sipes = (chevron > 0.74).astype(np.float32) * (1.0 - chan * 0.90)
 
-    # Sidewall concentric mold ribs + radial micro-knurling (Michelin/Pirelli style velvet band)
+    # Fine diagonal blade sipes across 3D tread blocks (no fake channel stripes!)
+    sipe_wave = 0.5 + 0.5 * np.sin(2.0 * np.pi * (96.0 * u - 5.5 * v_sym))
+    sipes = (sipe_wave > 0.86).astype(np.float32) * tread_mask
+
+    # Sidewall velvet band (v_sym in [0.212, 0.264] -> v in [0.236, 0.288] & [0.712, 0.764]) + framing mold ribs
+    velvet_band = ((v_sym >= 0.212) & (v_sym <= 0.264)).astype(np.float32)
     sw_ribs = (
-        np.exp(-((v_sym - 0.25) / 0.004) ** 2)
-        + np.exp(-((v_sym - 0.31) / 0.004) ** 2)
-    ) * 0.35
-    sw_velvet = ((v_sym >= 0.255) & (v_sym <= 0.305)).astype(np.float32) * (
-        0.5 + 0.5 * np.sin(2.0 * np.pi * (180.0 * u))
-    ) * 0.18
+        np.exp(-((v_sym - 0.208) / 0.0028) ** 2)
+        + np.exp(-((v_sym - 0.268) / 0.0028) ** 2)
+        + np.exp(-((v_sym - 0.190) / 0.0022) ** 2) * 0.6
+    )
+    sw_velvet_rib = velvet_band * (0.5 + 0.5 * np.sin(2.0 * np.pi * (220.0 * u))) * 0.20
 
-    micro_grain = rng.normal(0.0, 0.022, size=(h, w)).astype(np.float32)
+    # Raised embossed sidewall text (`APEX SPORT   245/40 ZR19 98Y   OUTSIDE   TREADWEAR 220   ROTATION ->`)
+    size_code = str(spec.get("sidewall_code", "245/40 ZR19 98Y"))
+    sidewall_str = f"APEX SPORT   {size_code}   OUTSIDE   TREADWEAR 220   ROTATION ->"
+    text_mask = _render_sidewall_text_mask(w, h, sidewall_str)
+
+    micro_grain = rng.normal(0.0, 0.020, size=(h, w)).astype(np.float32)
     tire_height = np.clip(
-        0.82
-        - tread_mask * np.clip(chan * 0.78 + sipes * 0.42, 0.0, 0.82)
-        + sidewall_mask * (sw_ribs - sw_velvet)
+        0.52
+        - sipes * 0.24
+        + sw_ribs * 0.26
+        - sw_velvet_rib
+        + text_mask * 0.44
         + micro_grain,
         0.0,
         1.0,
     )
 
-    # Dark charcoal linear-safe rubber albedo (deep grooves darker for natural ambient occlusion)
+    # Rich charcoal rubber (0.21..0.24 base, 0.165 velvet band, 0.295 crisp embossed letters)
     tire_alb = np.zeros((h, w, 3), dtype=np.float32)
-    bv = np.clip(0.028 + 0.048 * tire_height - sidewall_mask * sw_velvet * 0.02, 0.015, 0.10)
+    bv = np.clip(
+        0.222
+        - sipes * 0.055
+        - velvet_band * 0.048
+        + sw_ribs * 0.020
+        + text_mask * 0.115
+        + micro_grain * 0.35,
+        0.13,
+        0.34,
+    )
     tire_alb[:, :, 0], tire_alb[:, :, 1], tire_alb[:, :, 2] = bv, bv, bv * 1.03
 
-    # High matte roughness (0.82..0.95) across entire tire
-    r_val = np.clip(0.84 + 0.08 * (1.0 - tread_mask) + 0.05 * chan + micro_grain * 0.35, 0.78, 0.96)
+    # Satin vulcanized rubber roughness (velvet band more matte 0.84, raised letters 0.60, tread 0.66)
+    r_val = np.clip(
+        0.66 + 0.05 * (1.0 - tread_mask) + 0.14 * velvet_band - 0.18 * text_mask + 0.08 * sipes + micro_grain * 0.28,
+        0.54,
+        0.88,
+    )
     tire_rgh = np.repeat(r_val[:, :, None], 3, axis=-1)
-    tire_nrm = _height_to_normal(tire_height, strength=3.6, wrap_u=True)
+    tire_nrm = _height_to_normal(tire_height, strength=4.2, wrap_u=True)
 
     tire_mat = make_pbr_image_material(
         "Mat_Tire_Rubber",
@@ -308,14 +443,14 @@ def synthesize_wheel_materials(tex_dir: Path, tex_size: int, style_cfg: dict[str
         _save_np_image("Tire_Roughness", tire_rgh, tex_dir / "tire_roughness.png", non_color=True),
         metallic_val=0.0,
         normal_img=_save_np_image("Tire_Normal", tire_nrm, tex_dir / "tire_normal.png", non_color=True),
-        normal_strength=1.25,
+        normal_strength=1.30,
         coat_weight=0.0,
-        specular_ior=0.22,
+        specular_ior=0.30,
     )
 
     # 2) Forged Satin Titanium / Gunmetal Alloy Rim
     s = min(tex_size, 1024)
-    rim_rgb = np.array(style_cfg.get("rim_color_rgb", [0.44, 0.47, 0.52]), dtype=np.float32)
+    rim_rgb = np.array(style_cfg.get("rim_color_rgb", [0.48, 0.51, 0.56]), dtype=np.float32)
     rim_rough = float(style_cfg.get("rim_roughness", 0.24))
     rim_metal = float(style_cfg.get("rim_metallic", 0.92))
     brush = rng.normal(0.0, 0.014, size=(s, 1)).astype(np.float32) * np.ones((1, s), dtype=np.float32)
@@ -336,7 +471,7 @@ def synthesize_wheel_materials(tex_dir: Path, tex_size: int, style_cfg: dict[str
         coat_roughness=0.14,
     )
 
-    # 3) 2-Piece Cross-Drilled & Slotted Cast-Iron Brake Rotor (Dark Anodized Hat + Iron Disc)
+    # 3) 2-Piece Cross-Drilled & Slotted Cast-Iron Brake Rotor
     lin = np.linspace(-1.0, 1.0, s, dtype=np.float32)
     yy, xx = np.meshgrid(lin, lin, indexing="ij")
     rr = np.sqrt(xx * xx + yy * yy)
@@ -344,7 +479,7 @@ def synthesize_wheel_materials(tex_dir: Path, tex_size: int, style_cfg: dict[str
     hat_mask = (rr < 0.54).astype(np.float32)
     disc_mask = 1.0 - hat_mask
 
-    grooves = 0.5 + 0.5 * np.sin(rr * 320.0)
+    grooves = 0.5 + 0.5 * np.sin(rr * 420.0)
     holes = np.zeros((s, s), dtype=np.float32)
     for k in range(18):
         base_a = (2.0 * math.pi * k) / 18.0
@@ -353,23 +488,22 @@ def synthesize_wheel_materials(tex_dir: Path, tex_size: int, style_cfg: dict[str
             d2 = (xx - hr * math.cos(ha)) ** 2 + (yy - hr * math.sin(ha)) ** 2
             holes = np.maximum(holes, (d2 < 0.00072).astype(np.float32))
 
-    # 6 curved J-hook racing slots across the friction ring
     slot_phase = np.mod(ang - rr * 1.15 + math.pi, (2.0 * math.pi) / 6.0)
     slots = ((slot_phase < 0.022) & (rr > 0.60) & (rr < 0.94)).astype(np.float32)
     cuts = np.clip(holes + slots * 0.85, 0.0, 1.0) * disc_mask
 
-    rotor_h = np.clip(0.85 + 0.12 * grooves * disc_mask - cuts * 0.95, 0.0, 1.0)
+    rotor_h = np.clip(0.88 + 0.045 * grooves * disc_mask - cuts * 0.92, 0.0, 1.0)
     rotor_alb = np.zeros((s, s, 3), dtype=np.float32)
-    iron_v = np.clip(0.42 + 0.08 * grooves - cuts * 0.40, 0.015, 0.65)
-    hat_v = 0.075 + 0.012 * np.sin(rr * 80.0)
+    iron_v = np.clip(0.45 + 0.04 * grooves - cuts * 0.42, 0.02, 0.68)
+    hat_v = 0.14 + 0.015 * np.sin(rr * 80.0)
     rv = disc_mask * iron_v + hat_mask * hat_v
     rotor_alb[:, :, 0] = rv
     rotor_alb[:, :, 1] = rv * (0.98 * disc_mask + 1.02 * hat_mask)
     rotor_alb[:, :, 2] = rv * (0.95 * disc_mask + 1.08 * hat_mask)
 
-    r_rot = np.clip(disc_mask * (0.28 + 0.10 * (1.0 - grooves) + cuts * 0.58) + hat_mask * 0.36, 0.18, 0.92)
+    r_rot = np.clip(disc_mask * (0.28 + 0.06 * (1.0 - grooves) + cuts * 0.58) + hat_mask * 0.36, 0.18, 0.92)
     rotor_rgh = np.repeat(r_rot[:, :, None], 3, axis=-1)
-    rotor_nrm = _height_to_normal(rotor_h, strength=2.6, wrap_u=False)
+    rotor_nrm = _height_to_normal(rotor_h, strength=1.5, wrap_u=False)
 
     rotor_mat = make_pbr_image_material(
         "Mat_Brake_Rotor",
@@ -377,13 +511,13 @@ def synthesize_wheel_materials(tex_dir: Path, tex_size: int, style_cfg: dict[str
         _save_np_image("Rotor_Roughness", rotor_rgh, tex_dir / "rotor_roughness.png", non_color=True),
         metallic_val=0.88,
         normal_img=_save_np_image("Rotor_Normal", rotor_nrm, tex_dir / "rotor_normal.png", non_color=True),
-        normal_strength=1.1,
+        normal_strength=0.60,
         coat_weight=0.0,
     )
 
     # 4) Powder-Coated Brembo Racing Red Performance Caliper
     cs = 512
-    cal_rgb = np.array(style_cfg.get("caliper_color_rgb", [0.64, 0.022, 0.022]), dtype=np.float32)
+    cal_rgb = np.array(style_cfg.get("caliper_color_rgb", [0.64, 0.025, 0.025]), dtype=np.float32)
     peel = rng.normal(0.0, 0.012, size=(cs, cs)).astype(np.float32)
     cal_alb = np.clip(cal_rgb[None, None, :] + peel[:, :, None], 0.01, 0.95)
     r_cal = np.clip(0.28 + peel * 1.4, 0.18, 0.42)
@@ -401,11 +535,56 @@ def synthesize_wheel_materials(tex_dir: Path, tex_size: int, style_cfg: dict[str
         coat_roughness=0.16,
     )
 
+    # 5) Gunmetal Steel Brake Hardware
+    hs = 512
+    hw_brush = rng.normal(0.0, 0.016, size=(hs, 1)).astype(np.float32) * np.ones((1, hs), dtype=np.float32)
+    hw_grain = rng.normal(0.0, 0.010, size=(hs, hs)).astype(np.float32)
+    hw_base = np.array([0.33, 0.35, 0.38], dtype=np.float32)
+    hw_alb = np.clip(hw_base[None, None, :] + (hw_brush + hw_grain)[:, :, None], 0.08, 0.72)
+    r_hw = np.clip(0.34 + hw_brush * 1.8 + hw_grain, 0.20, 0.55)
+    hw_rgh = np.repeat(r_hw[:, :, None], 3, axis=-1)
+    hw_nrm = _height_to_normal(hw_brush + hw_grain * 0.6, strength=1.2, wrap_u=True)
+
+    hw_mat = make_pbr_image_material(
+        "Mat_Brake_Hardware",
+        _save_np_image("Hardware_Albedo", hw_alb, tex_dir / "hardware_albedo.png", non_color=False),
+        _save_np_image("Hardware_Roughness", hw_rgh, tex_dir / "hardware_roughness.png", non_color=True),
+        metallic_val=0.88,
+        normal_img=_save_np_image("Hardware_Normal", hw_nrm, tex_dir / "hardware_normal.png", non_color=True),
+        normal_strength=0.45,
+        coat_weight=0.0,
+    )
+
+    # 6) Sintered Metallic-Charcoal Brake Pad Friction Compound
+    ps = 512
+    pad_noise = rng.normal(0.0, 0.032, size=(ps, ps)).astype(np.float32)
+    copper_fleck = (rng.random((ps, ps)) > 0.94).astype(np.float32) * 0.14
+    pad_alb = np.zeros((ps, ps, 3), dtype=np.float32)
+    pad_alb[:, :, 0] = np.clip(0.20 + pad_noise + copper_fleck * 1.2, 0.08, 0.45)
+    pad_alb[:, :, 1] = np.clip(0.185 + pad_noise + copper_fleck * 0.75, 0.08, 0.40)
+    pad_alb[:, :, 2] = np.clip(0.175 + pad_noise + copper_fleck * 0.35, 0.08, 0.36)
+    r_pad = np.clip(0.84 + pad_noise * 1.2 - copper_fleck * 0.9, 0.55, 0.95)
+    pad_rgh = np.repeat(r_pad[:, :, None], 3, axis=-1)
+    pad_nrm = _height_to_normal(pad_noise * 2.0 + copper_fleck * 0.5, strength=2.4, wrap_u=True)
+
+    pad_mat = make_pbr_image_material(
+        "Mat_Brake_Pad_Friction",
+        _save_np_image("Pad_Albedo", pad_alb, tex_dir / "pad_albedo.png", non_color=False),
+        _save_np_image("Pad_Roughness", pad_rgh, tex_dir / "pad_roughness.png", non_color=True),
+        metallic_val=0.16,
+        normal_img=_save_np_image("Pad_Normal", pad_nrm, tex_dir / "pad_normal.png", non_color=True),
+        normal_strength=0.85,
+        coat_weight=0.0,
+        specular_ior=0.35,
+    )
+
     return {
         "Tire_Rubber": tire_mat,
         "Rim_Alloy": rim_mat,
         "Brake_Rotor": rotor_mat,
         "Brake_Caliper": cal_mat,
+        "Brake_Hardware": hw_mat,
+        "Brake_Pad_Friction": pad_mat,
     }
 
 
@@ -490,6 +669,17 @@ def run_math_and_physics_audit(spec: dict[str, Any]) -> dict[str, Any]:
                         if c_in and (c_in.is_linked or c_in.default_value > 0.05):
                             deduct(15, "TIRE_CLEARCOAT_GLOSS", "Tire_Rubber Coat Weight must be <= 0.05")
 
+    tire_img = bpy.data.images.get("Tire_Albedo")
+    if tire_img is not None and len(tire_img.pixels) > 0:
+        px = np.empty(len(tire_img.pixels), dtype=np.float32)
+        tire_img.pixels.foreach_get(px)
+        rgb_mean = float(px.reshape(-1, 4)[:, :3].mean())
+        checks["tire_albedo_mean_srgb"] = round(rgb_mean, 4)
+        if rgb_mean < 0.14:
+            deduct(15, "TIRE_PITCH_BLACK", f"Tire albedo mean {rgb_mean:.3f} < 0.14 (crushed black)")
+        elif rgb_mean > 0.36:
+            deduct(10, "TIRE_TOO_GREY", f"Tire albedo mean {rgb_mean:.3f} > 0.36 (washed out)")
+
     if "Tire_Rubber" in bms:
         verts = [v.co for v in bms["Tire_Rubber"].verts]
         dia_y = max(v.y for v in verts) - min(v.y for v in verts)
@@ -568,7 +758,7 @@ def export_wheel_formats(out_dir: Path) -> dict[str, int]:
 
     bpy.ops.wm.save_as_mainfile(filepath=str(blend_p))
     bpy.ops.object.select_all(action="DESELECT")
-    for pname in REQUIRED_PARTS:
+    for pname in (*RIG_EMPTIES, *REQUIRED_PARTS):
         obj = bpy.data.objects.get(pname)
         if obj:
             obj.select_set(True)
@@ -629,32 +819,6 @@ def _look_at(cam: bpy.types.Object, target: Vector) -> None:
     cam.rotation_euler = (target - cam.location).to_track_quat("-Z", "Y").to_euler()
 
 
-def _make_zebra_mat() -> bpy.types.Material:
-    mat = bpy.data.materials.new("Diag_Zebra_ClassA")
-    mat.use_nodes = True
-    nt = mat.node_tree
-    nt.nodes.clear()
-    out = nt.nodes.new("ShaderNodeOutputMaterial")
-    emit = nt.nodes.new("ShaderNodeEmission")
-    tc = nt.nodes.new("ShaderNodeTexCoord")
-    wave = nt.nodes.new("ShaderNodeTexWave")
-    wave.wave_type = "BANDS"
-    wave.bands_direction = "Z"
-    wave.inputs["Scale"].default_value = 9.0
-    ramp = nt.nodes.new("ShaderNodeValToRGB")
-    ramp.color_ramp.interpolation = "CONSTANT"
-    ramp.color_ramp.elements[0].position = 0.0
-    ramp.color_ramp.elements[0].color = (0.04, 0.04, 0.05, 1.0)
-    ramp.color_ramp.elements[1].position = 0.5
-    ramp.color_ramp.elements[1].color = (0.95, 0.95, 0.97, 1.0)
-
-    nt.links.new(tc.outputs["Reflection"], wave.inputs["Vector"])
-    nt.links.new(wave.outputs["Fac"], ramp.inputs["Fac"])
-    nt.links.new(ramp.outputs["Color"], emit.inputs["Color"])
-    nt.links.new(emit.outputs["Emission"], out.inputs["Surface"])
-    return mat
-
-
 def _stitch_contact_sheet(paths: list[Path], out_png: Path, out_jpg: Path, res: int) -> tuple[Path, Path]:
     arrays: list[np.ndarray] = []
     tile_w, tile_h = res, res
@@ -672,8 +836,8 @@ def _stitch_contact_sheet(paths: list[Path], out_png: Path, out_jpg: Path, res: 
     grid[tile_h:, tile_w:, :] = arrays[1]
     grid[:tile_h, :tile_w, :] = arrays[2]
     grid[:tile_h, tile_w:, :] = arrays[3]
-    grid[tile_h - 2 : tile_h + 2, :, :3] = 0.85
-    grid[:, tile_w - 2 : tile_w + 2, :3] = 0.85
+    grid[tile_h - 2 : tile_h + 2, :, :3] = 0.25
+    grid[:, tile_w - 2 : tile_w + 2, :3] = 0.25
 
     sheet = bpy.data.images.new(name="ContactSheet_2x2", width=tile_w * 2, height=tile_h * 2, alpha=False, float_buffer=False)
     sheet.pixels.foreach_set(grid.ravel())
@@ -710,14 +874,14 @@ def render_diagnostic_pack(out_dir: Path, res: int, samples: int) -> dict[str, A
     world.use_nodes = True
     bg = world.node_tree.nodes.get("Background")
     if bg:
-        bg.inputs["Color"].default_value = (0.10, 0.11, 0.13, 1.0)
-        bg.inputs["Strength"].default_value = 0.65
+        bg.inputs["Color"].default_value = (0.62, 0.64, 0.68, 1.0)
+        bg.inputs["Strength"].default_value = 0.85
 
     for name, loc, energy, size in (
-        ("KeyLight", (-1.55, -1.15, 1.45), 240.0, 1.2),
-        ("FillLight", (-1.10, 1.45, 0.45), 75.0, 1.8),
-        ("RimLight", (1.25, 0.65, 1.45), 185.0, 0.85),
-        ("TreadAccent", (0.0, -0.35, 1.65), 130.0, 0.9),
+        ("KeyLightFront", (-1.55, -1.15, 1.45), 240.0, 1.3),
+        ("FillLightFront", (-1.15, 1.40, 0.45), 110.0, 1.8),
+        ("InboardKeyBack", (1.50, 0.95, 1.05), 230.0, 1.3),
+        ("TreadTopLight", (0.0, -0.35, 1.65), 150.0, 1.0),
     ):
         ldata = bpy.data.lights.new(name=name, type="AREA")
         ldata.energy, ldata.size = energy, size
@@ -733,7 +897,6 @@ def render_diagnostic_pack(out_dir: Path, res: int, samples: int) -> dict[str, A
     scene.camera = cam
 
     views: list[Path] = []
-    # 1) Hero 3/4 view (shows tread blocks, concave Y-spokes, rotor, caliper)
     cam.location = Vector((-1.18, -0.96, 0.42))
     _look_at(cam, Vector((0.0, 0.0, 0.0)))
     p1 = render_dir / "01_hero_3q.png"
@@ -741,41 +904,22 @@ def render_diagnostic_pack(out_dir: Path, res: int, samples: int) -> dict[str, A
     bpy.ops.render.render(write_still=True)
     views.append(p1)
 
-    # 2) Macro Caliper + Spoke + Tread Shoulder Zoom
-    cam_data.lens = 92.0
-    cam.location = Vector((-0.66, -0.38, 0.18))
-    _look_at(cam, Vector((-0.02, 0.13, 0.07)))
-    p2 = render_dir / "02_macro_caliper_zoom.png"
+    cam_data.lens = 82.0
+    cam.location = Vector((-0.46, -0.18, 0.11))
+    _look_at(cam, Vector((-0.07, 0.04, 0.02)))
+    p2 = render_dir / "02_macro_hub_spokes.png"
     scene.render.filepath = str(p2)
     bpy.ops.render.render(write_still=True)
     views.append(p2)
 
-    # 3) Horizontal Class-A Zebra Reflection Pass
-    zebra_mat = _make_zebra_mat()
-    saved_mats: dict[str, list[bpy.types.Material | None]] = {}
-    for pname in REQUIRED_PARTS:
-        obj = bpy.data.objects.get(pname)
-        if obj:
-            saved_mats[pname] = [s.material for s in obj.material_slots]
-            obj.data.materials.clear()
-            obj.data.materials.append(zebra_mat)
-    cam_data.lens = 65.0
-    cam.location = Vector((-1.18, -0.92, 0.34))
-    _look_at(cam, Vector((0.0, 0.0, 0.0)))
-    p3 = render_dir / "03_zebra_reflection.png"
+    cam_data.lens = 62.0
+    cam.location = Vector((1.10, 0.72, 0.28))
+    _look_at(cam, Vector((0.02, 0.04, 0.01)))
+    p3 = render_dir / "03_inboard_brake_back.png"
     scene.render.filepath = str(p3)
     bpy.ops.render.render(write_still=True)
     views.append(p3)
 
-    for pname, mats in saved_mats.items():
-        obj = bpy.data.objects.get(pname)
-        if obj:
-            obj.data.materials.clear()
-            for m in mats:
-                if m:
-                    obj.data.materials.append(m)
-
-    # 4) 50% Cutaway Cross-Section
     orig_objs = [bpy.data.objects.get(n) for n in REQUIRED_PARTS if bpy.data.objects.get(n)]
     depsgraph = bpy.context.evaluated_depsgraph_get()
     cut_objs: list[bpy.types.Object] = []
@@ -849,12 +993,14 @@ def main() -> int:
             reset_scene()
             mats_fuzz = make_lightweight_fuzz_materials()
             design_mod.build_wheel_assembly(ETRTO_PROFILES[sz], {"build_revolved_mesh": build_revolved_mesh, "materials": mats_fuzz})
+            attach_functional_rig()
             fuzz_audits[sz] = run_math_and_physics_audit(ETRTO_PROFILES[sz])
 
     hero_spec = ETRTO_PROFILES[args.hero_size]
     reset_scene()
-    materials = synthesize_wheel_materials(args.out_dir / "textures", args.tex_size, style_cfg)
+    materials = synthesize_wheel_materials(args.out_dir / "textures", args.tex_size, style_cfg, hero_spec)
     design_mod.build_wheel_assembly(hero_spec, {"build_revolved_mesh": build_revolved_mesh, "materials": materials})
+    attach_functional_rig()
     hero_audit = run_math_and_physics_audit(hero_spec)
     fuzz_audits[args.hero_size] = hero_audit
 

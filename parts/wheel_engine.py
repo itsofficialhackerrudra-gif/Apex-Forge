@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
-"""Apex-Forge Locked Wheel Engine (Blender 4.2.0 LTS) — Production v6.1 Final (Exact Groove Mask + Listing Render).
+"""Apex-Forge Locked Wheel Engine (Blender 4.2.0 LTS) — Production v6.2 (GT7/Forza Hero PBR + Wireframe).
 
-Commercial-grade features:
-  - Exact arc-length aligned water-channel masks (inner v_sym=0.027..0.057, outer v_sym=0.101..0.130)
-    so diagonal tread sipes stay cleanly on tread ribs and never bleed into channel floors.
-  - Separate OUTSIDE (outboard) & INSIDE (inboard, 180-deg aligned) embossed sidewall typography.
-  - Smoothstep anti-aliased cross-drilled holes & curved J-hook slots on 2-piece cast-iron rotor.
-  - Clean 1024x1024 white-studio marketplace hero thumbnail (`05_marketplace_hero_clean.png`).
-  - Layer-0 deterministic `CALIPER_SINGLE_MATERIAL_BUG` + `TIRE_CHROME_OR_GLOSS` + `TIRE_PITCH_BLACK` audits.
+Upgrades from v6.1:
+  - Added 2 new packed PBR materials (8 total):
+      * `Center_Cap_Carbon`: dark 2x2 diagonal twill carbon-fiber weave with clearcoat for center cap.
+      * `Rotor_Hat`: matte dark anodized aluminum (`Metallic=0.52`, `Roughness=0.50`) eliminating
+        straight-back silver glare on the 2-piece rotor bell hat.
+  - Doubled `Brake_Rotor` texture resolution to `min(tex_size, 2048)` with crisp beveled hole rims &
+    deep chamfer shadows (`normal_strength=1.15`).
+  - Added Layer-0 multi-material verification for `Rim_Alloy` (>=2 slots), `Brake_Rotor` (>=2 slots),
+    and `Brake_Caliper` (>=3 slots).
+  - Added clean 1024x1024 marketplace clay+wireframe listing render (`06_marketplace_wireframe.png`).
 """
 
 from __future__ import annotations
@@ -215,7 +218,7 @@ def attach_functional_rig() -> None:
 def build_revolved_mesh(
     name: str,
     profile_xr: list[tuple[float, float]],
-    radial_segments: int = 128,
+    radial_segments: int = 96,
     closed_profile: bool = True,
     u_tiles: float = 1.0,
     sharp_angle_deg: float = 42.0,
@@ -357,7 +360,7 @@ def make_pbr_image_material(
 
 def make_lightweight_fuzz_materials() -> dict[str, bpy.types.Material]:
     mats: dict[str, bpy.types.Material] = {}
-    for pname in (*REQUIRED_PARTS, "Brake_Hardware", "Brake_Pad_Friction"):
+    for pname in (*REQUIRED_PARTS, "Brake_Hardware", "Brake_Pad_Friction", "Center_Cap_Carbon", "Rotor_Hat"):
         mat = bpy.data.materials.new(name=f"Fuzz_{pname}")
         mat.use_nodes = True
         bsdf = mat.node_tree.nodes.get("Principled BSDF")
@@ -379,7 +382,7 @@ def synthesize_wheel_materials(
     tex_dir.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(42)
 
-    # 1) Tire Rubber — Sleek Low-Profile Sports Tyre (Arc-Length Aligned Water Channels + Swept V-Tread + OUTSIDE/INSIDE Sidewalls)
+    # 1) Tire Rubber — High-Relief Sports Tyre (Exact Channel Masks + Deep Swept V-Tread + OUTSIDE/INSIDE Sidewalls)
     w, h = tex_size, tex_size // 2
     u = np.linspace(0.0, 1.0, w, endpoint=False, dtype=np.float32)[None, :]
     v = np.linspace(0.0, 1.0, h, endpoint=False, dtype=np.float32)[:, None]
@@ -389,7 +392,6 @@ def synthesize_wheel_materials(
     shoulder_env = _smoothstep(0.128, 0.145, v_sym) * (1.0 - _smoothstep(0.184, 0.203, v_sym))
     center_rib_env = 1.0 - _smoothstep(0.022, 0.029, v_sym)
 
-    # Exact arc-length aligned masks for the 4 physical 3D carved water channels across 17/19/21"
     chan_in = _smoothstep(0.027, 0.031, v_sym) * (1.0 - _smoothstep(0.053, 0.057, v_sym))
     chan_out = _smoothstep(0.101, 0.105, v_sym) * (1.0 - _smoothstep(0.126, 0.130, v_sym))
     chan_mask = np.clip(chan_in + chan_out, 0.0, 1.0)
@@ -404,9 +406,8 @@ def synthesize_wheel_materials(
     phase_ctr = np.mod(n_pitch * u - 1.2 * v_sym, 1.0)
     ctr_notch = (1.0 - _smoothstep(0.05, 0.09, np.abs(phase_ctr - 0.50))) * center_rib_env * 0.55
 
-    tread_cut = np.clip(main_slot * 0.92 + sub_sipe + ctr_notch, 0.0, 1.0)
+    tread_cut = np.clip(main_slot * 0.94 + sub_sipe + ctr_notch, 0.0, 1.0)
 
-    # Sidewall velvet band centered at v_sym = 0.244 (v = 0.256 outboard, v = 0.744 inboard)
     velvet_band = _smoothstep(0.218, 0.224, v_sym) * (1.0 - _smoothstep(0.264, 0.270, v_sym))
     sw_ribs = (
         np.exp(-((v_sym - 0.212) / 0.0028) ** 2)
@@ -421,9 +422,9 @@ def synthesize_wheel_materials(
 
     micro_grain = rng.normal(0.0, 0.016, size=(h, w)).astype(np.float32)
     tire_height = np.clip(
-        0.74
-        - tread_cut * 0.68
-        - chan_mask * 0.35
+        0.76
+        - tread_cut * 0.72
+        - chan_mask * 0.36
         + sw_ribs * 0.20
         - sw_velvet_rib
         + text_mask * 0.34
@@ -435,24 +436,24 @@ def synthesize_wheel_materials(
     tire_alb = np.zeros((h, w, 3), dtype=np.float32)
     bv = np.clip(
         0.225
-        - tread_cut * 0.130
+        - tread_cut * 0.140
         - chan_mask * 0.095
         - velvet_band * 0.042
         + sw_ribs * 0.018
         + text_mask * 0.095
         + micro_grain * 0.30,
-        0.08,
+        0.075,
         0.33,
     )
     tire_alb[:, :, 0], tire_alb[:, :, 1], tire_alb[:, :, 2] = bv, bv, bv * 1.04
 
     r_val = np.clip(
-        0.60 + 0.06 * (1.0 - tread_env) + 0.24 * tread_cut + 0.22 * chan_mask + 0.16 * velvet_band - 0.14 * text_mask + micro_grain * 0.25,
+        0.60 + 0.06 * (1.0 - tread_env) + 0.26 * tread_cut + 0.22 * chan_mask + 0.16 * velvet_band - 0.14 * text_mask + micro_grain * 0.25,
         0.52,
         0.92,
     )
     tire_rgh = np.repeat(r_val[:, :, None], 3, axis=-1)
-    tire_nrm = _height_to_normal(tire_height, strength=4.8, wrap_u=True)
+    tire_nrm = _height_to_normal(tire_height, strength=5.4, wrap_u=True)
 
     tire_mat = make_pbr_image_material(
         "Mat_Tire_Rubber",
@@ -460,7 +461,7 @@ def synthesize_wheel_materials(
         _save_np_image("Tire_Roughness", tire_rgh, tex_dir / "tire_roughness.png", non_color=True),
         metallic_val=0.0,
         normal_img=_save_np_image("Tire_Normal", tire_nrm, tex_dir / "tire_normal.png", non_color=True),
-        normal_strength=1.45,
+        normal_strength=1.58,
         coat_weight=0.0,
         specular_ior=0.34,
     )
@@ -488,56 +489,109 @@ def synthesize_wheel_materials(
         coat_roughness=0.12,
     )
 
-    # 3) 2-Piece Cast-Iron Brake Rotor with Smoothstep Anti-Aliased Cross-Drilled Holes & J-Hook Slots
-    lin = np.linspace(-1.0, 1.0, s, dtype=np.float32)
+    # 2b) Woven 2x2 Twill Carbon-Fiber Center Cap Insert (Slot 1 on Rim_Alloy)
+    cf_s = 512
+    cf_u = np.linspace(0.0, 1.0, cf_s, endpoint=False, dtype=np.float32)[None, :]
+    cf_v = np.linspace(0.0, 1.0, cf_s, endpoint=False, dtype=np.float32)[:, None]
+    cells = 24.0
+    ix = np.floor(cf_u * cells).astype(np.int32)
+    iy = np.floor(cf_v * cells).astype(np.int32)
+    fx = (cf_u * cells) - ix
+    fy = (cf_v * cells) - iy
+    # Classic 2x2 diagonal twill weave pattern
+    twill_warp = (((ix + iy) % 4) < 2).astype(np.float32)
+    warp_arch = np.sin(np.pi * fx) * twill_warp
+    weft_arch = np.sin(np.pi * fy) * (1.0 - twill_warp)
+    cf_h = np.clip(0.30 + 0.65 * (warp_arch + weft_arch), 0.0, 1.0)
+    cf_v_alb = np.clip(0.055 + 0.075 * warp_arch + 0.040 * weft_arch, 0.04, 0.18)
+    cf_alb = np.stack((cf_v_alb, cf_v_alb * 1.01, cf_v_alb * 1.04), axis=-1)
+    cf_r_val = np.clip(0.28 - 0.10 * warp_arch - 0.05 * weft_arch, 0.14, 0.36)
+    cf_rgh = np.repeat(cf_r_val[:, :, None], 3, axis=-1)
+    cf_nrm = _height_to_normal(cf_h, strength=3.0, wrap_u=True)
+
+    cap_carbon_mat = make_pbr_image_material(
+        "Mat_Center_Cap_Carbon",
+        _save_np_image("Carbon_Albedo", cf_alb, tex_dir / "carbon_albedo.png", non_color=False),
+        _save_np_image("Carbon_Roughness", cf_rgh, tex_dir / "carbon_roughness.png", non_color=True),
+        metallic_val=0.06,
+        normal_img=_save_np_image("Carbon_Normal", cf_nrm, tex_dir / "carbon_normal.png", non_color=True),
+        normal_strength=0.95,
+        coat_weight=0.45,
+        coat_roughness=0.10,
+    )
+
+    # 3) High-Def 2048px Cast-Iron Brake Rotor Disc (Chamfered Cross-Drilled Holes & Curved J-Hook Slots)
+    rs = min(tex_size, 2048)
+    lin = np.linspace(-1.0, 1.0, rs, dtype=np.float32)
     yy, xx = np.meshgrid(lin, lin, indexing="ij")
     rr = np.sqrt(xx * xx + yy * yy)
     ang = np.arctan2(yy, xx)
-    hat_mask = 1.0 - _smoothstep(0.525, 0.542, rr)
-    disc_mask = 1.0 - hat_mask
+    disc_mask = _smoothstep(0.520, 0.538, rr)
 
-    grooves = 0.5 + 0.5 * np.sin(rr * 460.0)
-    aa = 3.2 / s
-    holes = np.zeros((s, s), dtype=np.float32)
-    chamfer = np.zeros((s, s), dtype=np.float32)
-    r_hole = 0.0255
+    grooves = 0.5 + 0.5 * np.sin(rr * 520.0)
+    aa = 2.6 / rs
+    holes = np.zeros((rs, rs), dtype=np.float32)
+    chamfer = np.zeros((rs, rs), dtype=np.float32)
+    r_hole = 0.0252
     for k in range(18):
         base_a = (2.0 * math.pi * k) / 18.0
         for j, hr in enumerate((0.63, 0.75, 0.87)):
             ha = base_a + j * 0.085
             dist = np.sqrt((xx - hr * math.cos(ha)) ** 2 + (yy - hr * math.sin(ha)) ** 2)
             holes = np.maximum(holes, 1.0 - _smoothstep(r_hole - aa, r_hole + aa, dist))
-            chamfer = np.maximum(chamfer, 1.0 - _smoothstep(r_hole, r_hole + 2.8 * aa, dist))
+            chamfer = np.maximum(chamfer, 1.0 - _smoothstep(r_hole, r_hole + 4.5 * aa, dist))
 
     slot_period = (2.0 * math.pi) / 6.0
     slot_phase = np.mod(ang - rr * 1.12 + math.pi, slot_period)
     slot_dist = np.minimum(slot_phase, slot_period - slot_phase) * np.maximum(rr, 0.1)
     r_win = _smoothstep(0.59, 0.61, rr) * (1.0 - _smoothstep(0.92, 0.94, rr))
-    slots = (1.0 - _smoothstep(0.0085 - aa, 0.0085 + aa, slot_dist)) * r_win
+    slots = (1.0 - _smoothstep(0.0082 - aa, 0.0082 + aa, slot_dist)) * r_win
+    slot_cham = (1.0 - _smoothstep(0.0082, 0.0082 + 4.0 * aa, slot_dist)) * r_win
 
-    cuts = np.clip(holes + slots * 0.90, 0.0, 1.0) * disc_mask
-    rotor_h = np.clip(0.88 + 0.03 * grooves * disc_mask - chamfer * 0.25 * disc_mask - cuts * 0.72, 0.0, 1.0)
+    cuts = np.clip(holes + slots * 0.92, 0.0, 1.0) * disc_mask
+    bevels = np.clip(chamfer + slot_cham * 0.85, 0.0, 1.0) * disc_mask
+    # Bevel ring highlight + deep dark hole interior gives convincing 3D machined depth at 3/4 angles!
+    rotor_h = np.clip(0.90 + 0.025 * grooves * disc_mask - bevels * 0.32 - cuts * 0.58, 0.0, 1.0)
 
-    rotor_alb = np.zeros((s, s, 3), dtype=np.float32)
-    iron_v = np.clip(0.46 + 0.03 * grooves - cuts * 0.43, 0.02, 0.65)
-    hat_v = 0.13 + 0.012 * np.sin(rr * 90.0)
-    rv = disc_mask * iron_v + hat_mask * hat_v
-    rotor_alb[:, :, 0] = rv
-    rotor_alb[:, :, 1] = rv * (0.98 * disc_mask + 1.02 * hat_mask)
-    rotor_alb[:, :, 2] = rv * (0.96 * disc_mask + 1.08 * hat_mask)
+    rotor_alb = np.zeros((rs, rs, 3), dtype=np.float32)
+    cham_glint = np.clip(bevels - cuts, 0.0, 1.0) * 0.08
+    iron_v = np.clip(0.46 + 0.025 * grooves + cham_glint - cuts * 0.44, 0.015, 0.68)
+    rotor_alb[:, :, 0] = iron_v
+    rotor_alb[:, :, 1] = iron_v * 0.98
+    rotor_alb[:, :, 2] = iron_v * 0.96
 
-    r_rot = np.clip(disc_mask * (0.26 + 0.05 * (1.0 - grooves) + cuts * 0.62) + hat_mask * 0.34, 0.18, 0.92)
+    r_rot = np.clip(0.25 + 0.05 * (1.0 - grooves) - cham_glint * 0.6 + cuts * 0.65, 0.16, 0.94)
     rotor_rgh = np.repeat(r_rot[:, :, None], 3, axis=-1)
-    rotor_nrm = _height_to_normal(rotor_h, strength=1.6, wrap_u=False)
+    rotor_nrm = _height_to_normal(rotor_h, strength=2.6, wrap_u=False)
 
     rotor_mat = make_pbr_image_material(
         "Mat_Brake_Rotor",
         _save_np_image("Rotor_Albedo", rotor_alb, tex_dir / "rotor_albedo.png", non_color=False),
         _save_np_image("Rotor_Roughness", rotor_rgh, tex_dir / "rotor_roughness.png", non_color=True),
-        metallic_val=0.88,
+        metallic_val=0.90,
         normal_img=_save_np_image("Rotor_Normal", rotor_nrm, tex_dir / "rotor_normal.png", non_color=True),
-        normal_strength=0.65,
+        normal_strength=1.15,
         coat_weight=0.0,
+    )
+
+    # 3b) Matte Dark Anodized Aluminum Bell Hat (Slot 1 on Brake_Rotor -> ZERO back-view white glare!)
+    hs = 512
+    hat_grain = rng.normal(0.0, 0.010, size=(hs, hs)).astype(np.float32)
+    hat_base = np.array([0.11, 0.115, 0.125], dtype=np.float32)
+    hat_alb = np.clip(hat_base[None, None, :] + hat_grain[:, :, None], 0.06, 0.22)
+    hat_r = np.clip(0.50 + hat_grain * 1.4, 0.40, 0.62)
+    hat_rgh = np.repeat(hat_r[:, :, None], 3, axis=-1)
+    hat_nrm = _height_to_normal(hat_grain, strength=0.65, wrap_u=True)
+
+    rotor_hat_mat = make_pbr_image_material(
+        "Mat_Rotor_Hat",
+        _save_np_image("RotorHat_Albedo", hat_alb, tex_dir / "rotor_hat_albedo.png", non_color=False),
+        _save_np_image("RotorHat_Roughness", hat_rgh, tex_dir / "rotor_hat_roughness.png", non_color=True),
+        metallic_val=0.52,
+        normal_img=_save_np_image("RotorHat_Normal", hat_nrm, tex_dir / "rotor_hat_normal.png", non_color=True),
+        normal_strength=0.35,
+        coat_weight=0.0,
+        specular_ior=0.40,
     )
 
     # 4) Powder-Coated Brembo Racing Red Performance Caliper
@@ -561,7 +615,6 @@ def synthesize_wheel_materials(
     )
 
     # 5) Gunmetal Machined Steel Brake Hardware
-    hs = 512
     hw_grain = rng.normal(0.0, 0.012, size=(hs, hs)).astype(np.float32)
     hw_base = np.array([0.32, 0.34, 0.37], dtype=np.float32)
     hw_alb = np.clip(hw_base[None, None, :] + hw_grain[:, :, None], 0.10, 0.68)
@@ -605,7 +658,9 @@ def synthesize_wheel_materials(
     return {
         "Tire_Rubber": tire_mat,
         "Rim_Alloy": rim_mat,
+        "Center_Cap_Carbon": cap_carbon_mat,
         "Brake_Rotor": rotor_mat,
+        "Rotor_Hat": rotor_hat_mat,
         "Brake_Caliper": cal_mat,
         "Brake_Hardware": hw_mat,
         "Brake_Pad_Friction": pad_mat,
@@ -679,11 +734,19 @@ def run_math_and_physics_audit(spec: dict[str, Any]) -> dict[str, Any]:
         if bad_edges > 0:
             deduct(8, f"BAD_TOPOLOGY_{pname}", f"{pname} has {bad_edges} non-manifold or flipped-normal edges")
 
+        used_slots = sorted({p.material_index for p in obj.data.polygons})
         if pname == "Brake_Caliper":
-            used_slots = sorted({p.material_index for p in obj.data.polygons})
             checks["caliper_active_material_slots"] = used_slots
             if len(used_slots) < 3:
-                deduct(20, "CALIPER_SINGLE_MATERIAL_BUG", f"Brake_Caliper only uses material slots {used_slots} (expected 3: caliper, hardware, pads)")
+                deduct(20, "CALIPER_SINGLE_MATERIAL_BUG", f"Brake_Caliper only uses material slots {used_slots} (expected 3)")
+        elif pname == "Brake_Rotor":
+            checks["rotor_active_material_slots"] = used_slots
+            if len(used_slots) < 2:
+                deduct(12, "ROTOR_SINGLE_MATERIAL_BUG", f"Brake_Rotor only uses material slots {used_slots} (expected 2: disc + hat)")
+        elif pname == "Rim_Alloy":
+            checks["rim_active_material_slots"] = used_slots
+            if len(used_slots) < 2:
+                deduct(10, "RIM_CAP_SINGLE_MATERIAL_BUG", f"Rim_Alloy only uses material slots {used_slots} (expected 2: alloy + carbon cap)")
 
         for slot in obj.material_slots:
             mat = slot.material
@@ -882,6 +945,34 @@ def _stitch_contact_sheet(paths: list[Path], out_png: Path, out_jpg: Path, res: 
     return out_png, out_jpg
 
 
+def _make_temp_wireframe_material() -> bpy.types.Material:
+    """Create temporary Cycles clay+wireframe material for marketplace listing preview (deleted after render)."""
+    mat = bpy.data.materials.new(name="_Tmp_Clay_Wireframe")
+    mat.use_nodes = True
+    nt = mat.node_tree
+    nt.nodes.clear()
+
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    mix = nt.nodes.new("ShaderNodeMixShader")
+    clay = nt.nodes.new("ShaderNodeBsdfPrincipled")
+    clay.inputs["Base Color"].default_value = (0.78, 0.80, 0.83, 1.0)
+    clay.inputs["Roughness"].default_value = 0.65
+    clay.inputs["Metallic"].default_value = 0.0
+
+    wire_col = nt.nodes.new("ShaderNodeBsdfDiffuse")
+    wire_col.inputs["Color"].default_value = (0.04, 0.05, 0.07, 1.0)
+
+    wf = nt.nodes.new("ShaderNodeWireframe")
+    wf.use_pixel_size = True
+    wf.inputs["Size"].default_value = 1.15
+
+    nt.links.new(wf.outputs["Fac"], mix.inputs["Fac"])
+    nt.links.new(clay.outputs["BSDF"], mix.inputs[1])
+    nt.links.new(wire_col.outputs["BSDF"], mix.inputs[2])
+    nt.links.new(mix.outputs["Shader"], out.inputs["Surface"])
+    return mat
+
+
 def render_diagnostic_pack(out_dir: Path, res: int, samples: int) -> dict[str, Any]:
     render_dir = out_dir / "renders"
     render_dir.mkdir(parents=True, exist_ok=True)
@@ -988,7 +1079,7 @@ def render_diagnostic_pack(out_dir: Path, res: int, samples: int) -> dict[str, A
     for obj in orig_objs:
         obj.hide_render = False
 
-    # 5) Clean 1024x1024 Marketplace Hero Thumbnail (white studio background, CGTrader/Fab ready!)
+    # 5) Clean 1024x1024 Marketplace Hero Thumbnail (pure white studio background)
     if bg:
         bg.inputs["Color"].default_value = (0.96, 0.97, 0.98, 1.0)
         bg.inputs["Strength"].default_value = 0.95
@@ -1002,13 +1093,29 @@ def render_diagnostic_pack(out_dir: Path, res: int, samples: int) -> dict[str, A
     scene.render.filepath = str(p5)
     bpy.ops.render.render(write_still=True)
 
+    # 6) Clean 1024x1024 Marketplace Wireframe Topology Render (proves clean SubD quads for buyers!)
+    wire_mat = _make_temp_wireframe_material()
+    saved_mats: dict[str, list[bpy.types.Material | None]] = {}
+    for obj in orig_objs:
+        saved_mats[obj.name] = [slot.material for slot in obj.material_slots]
+        for slot in obj.material_slots:
+            slot.material = wire_mat
+    scene.cycles.samples = 20
+    p6 = render_dir / "06_marketplace_wireframe.png"
+    scene.render.filepath = str(p6)
+    bpy.ops.render.render(write_still=True)
+    for obj in orig_objs:
+        for slot, orig_m in zip(obj.material_slots, saved_mats[obj.name]):
+            slot.material = orig_m
+    bpy.data.materials.remove(wire_mat)
+
     _, sheet_jpg = _stitch_contact_sheet(
         views,
         render_dir / "00_contact_sheet_2x2.png",
         render_dir / "00_contact_sheet_vlm.jpg",
         res,
     )
-    return {"views": [str(v) for v in (*views, p5)], "contact_sheet": str(sheet_jpg)}
+    return {"views": [str(v) for v in (*views, p5, p6)], "contact_sheet": str(sheet_jpg)}
 
 
 def load_design_module(path: Path) -> Any:

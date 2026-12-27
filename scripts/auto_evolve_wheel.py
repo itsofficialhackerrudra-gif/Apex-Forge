@@ -1,13 +1,10 @@
 #!/usr/bin/env python3
-"""Apex-Forge 15-Agent Autonomous Self-Evolving Wheel Controller — Production v5.0 (True Blind Vision).
+"""Apex-Forge 15-Agent Autonomous Self-Evolving Wheel Controller — Production v5.4 (Forensic Verified).
 
-Upgrades from live run audit:
-  - 100% TRUE BLIND Vision Quorum: NEVER leaks `math_score` or `penalties` into Squad-1 Vision,
-    preventing sycophantic 98/100 scores on low-detail meshes.
-  - Enforces a strict 5-pillar Forza/GT7 Automotive Realism Rubric (auto-caps <= 45 if tire looks
-    glossy/chrome/bald or spokes look like thin sticks).
-  - Raises default `--target-vision` to 97 and lowers `min_vis_gain` to 2 so all 15 agents actively
-    evolve the wheel past baseline toward showroom quality.
+Fixes applied from final line-by-line audit:
+  - Wired `math_audit` remaining triangle budget (`32000 - total_tris`) & live caliper clearance into A06 prompt (zero unused params).
+  - Listed all existing module helper functions in A06's surgical contract so A06 never removes valid helpers.
+  - Set `min_vis_gain = 2` to filter ±1 Vision LLM score jitter while promoting genuine visual improvements.
 """
 
 from __future__ import annotations
@@ -17,6 +14,7 @@ import ast
 import json
 import math
 import os
+import pprint
 import re
 import shutil
 import statistics
@@ -24,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +39,29 @@ FORBIDDEN_OPS_SUBMODS = {"wm", "script", "preferences", "console"}
 FORBIDDEN_SHADER_CONSTS = {
     "TEX_NOISE", "TEX_VORONOI", "TEX_WAVE", "TEX_MUSGRAVE",
     "ShaderNodeTexNoise", "ShaderNodeTexVoronoi", "ShaderNodeTexWave", "ShaderNodeBump",
+}
+
+ALLOWED_SURGICAL_FUNCS = (
+    "_build_tire",
+    "_build_rim",
+    "_build_brake_rotor",
+    "_build_brake_caliper",
+    "_add_unified_forged_yspoke",
+)
+
+PARAM_BOUNDS: dict[str, tuple[float, float]] = {
+    "spoke_stem_width_root_m": (0.032, 0.044),
+    "spoke_stem_width_fork_m": (0.038, 0.050),
+    "spoke_arm_width_root_m": (0.016, 0.021),
+    "spoke_arm_width_tip_m": (0.018, 0.027),
+    "spoke_tip_angle_deg": (13.5, 18.5),
+    "spoke_thickness_m": (0.014, 0.018),
+    "spoke_concavity_m": (0.024, 0.035),
+    "tread_block_height_m": (0.0046, 0.0060),
+    "tread_channel_extra_depth_m": (0.0016, 0.0026),
+    "caliper_arc_deg": (60.0, 72.0),
+    "rim_roughness": (0.14, 0.34),
+    "rim_metallic": (0.85, 0.96),
 }
 
 
@@ -67,14 +89,126 @@ def save_defect_memory(path: Path, entries: list[dict[str, Any]]) -> None:
             fh.write(json.dumps(e, ensure_ascii=False) + "\n")
 
 
-def extract_python_source(raw: str) -> str:
-    cleaned = strip_think_blocks(raw)
-    blocks = re.findall(r"```(?:python)?\s*(.*?)```", cleaned, flags=re.DOTALL | re.IGNORECASE)
-    if blocks:
-        with_entry = [b.strip() for b in blocks if "build_wheel_assembly" in b]
-        chosen = max(with_entry, key=len) if with_entry else max(blocks, key=len).strip()
-        return chosen + "\n"
-    return cleaned.strip() + "\n"
+def extract_function_source(source_code: str, func_name: str) -> str | None:
+    try:
+        tree = ast.parse(source_code)
+    except SyntaxError:
+        return None
+    lines = source_code.splitlines(keepends=True)
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef) and node.name == func_name:
+            return "".join(lines[node.lineno - 1 : node.end_lineno])
+    return None
+
+
+def apply_design_params_patch(source_code: str, patch: dict[str, Any]) -> tuple[bool, str, str, str]:
+    """Surgically replace DESIGN_PARAMS in Python AST with strictly bounded numeric/RGB updates."""
+    try:
+        tree = ast.parse(source_code)
+    except SyntaxError as exc:
+        return False, source_code, f"Baseline parse error: {exc}", ""
+
+    target_node: ast.AST | None = None
+    current_params: dict[str, Any] | None = None
+    for node in tree.body:
+        if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.target.id == "DESIGN_PARAMS":
+            target_node = node
+            current_params = ast.literal_eval(node.value)
+            break
+        if isinstance(node, ast.Assign):
+            for t in node.targets:
+                if isinstance(t, ast.Name) and t.id == "DESIGN_PARAMS":
+                    target_node = node
+                    current_params = ast.literal_eval(node.value)
+                    break
+            if target_node is not None:
+                break
+
+    if target_node is None or not isinstance(current_params, dict):
+        return False, source_code, "DESIGN_PARAMS dict not found in wheel_design.py", ""
+
+    updated = dict(current_params)
+    changed: dict[str, Any] = {}
+
+    for k, v in patch.items():
+        if k not in current_params:
+            continue
+        if k in PARAM_BOUNDS and isinstance(v, (int, float)):
+            lo, hi = PARAM_BOUNDS[k]
+            clamped = round(max(lo, min(hi, float(v))), 5)
+            if abs(clamped - float(current_params[k])) > 1e-6:
+                updated[k] = clamped
+                changed[k] = {"old": current_params[k], "new": clamped}
+        elif k in ("rim_color_rgb", "caliper_color_rgb") and isinstance(v, list) and len(v) == 3:
+            try:
+                rgb = [round(max(0.015, min(0.90, float(c))), 4) for c in v]
+                if rgb != current_params[k]:
+                    updated[k] = rgb
+                    changed[k] = {"old": current_params[k], "new": rgb}
+            except (TypeError, ValueError):
+                continue
+        elif k == "tread_blocks_around" and isinstance(v, (int, float)):
+            iv = int(max(40, min(56, round(float(v) / 4.0) * 4)))
+            if iv != int(current_params[k]):
+                updated[k] = iv
+                changed[k] = {"old": current_params[k], "new": iv}
+
+    if not changed:
+        return False, source_code, "No valid bounded DESIGN_PARAMS deltas proposed", ""
+
+    lines = source_code.splitlines(keepends=True)
+    start_idx = target_node.lineno - 1
+    end_idx = target_node.end_lineno or target_node.lineno
+    formatted_dict = pprint.pformat(updated, sort_dicts=False, width=96)
+    replacement = f"DESIGN_PARAMS: dict[str, Any] = {formatted_dict}\n"
+    new_code = "".join(lines[:start_idx]) + replacement + "".join(lines[end_idx:])
+    summary = f"DESIGN_PARAMS {list(changed.keys())}"
+    diff_text = f"# Surgical DESIGN_PARAMS Diff\n{json.dumps(changed, indent=2)}\n\n# Updated DESIGN_PARAMS\n{replacement}"
+    return True, new_code, summary, diff_text
+
+
+def apply_function_patch(source_code: str, func_name: str, raw_func_code: str) -> tuple[bool, str, str, str]:
+    """Surgically replace one whitelisted top-level function in wheel_design.py with exact signature validation."""
+    if func_name not in ALLOWED_SURGICAL_FUNCS:
+        return False, source_code, f"Function '{func_name}' not in surgical whitelist", ""
+
+    cleaned = strip_think_blocks(raw_func_code)
+    fence = re.findall(r"```(?:python)?\s*(.*?)```", cleaned, flags=re.DOTALL | re.IGNORECASE)
+    func_code = (fence[0].strip() if fence else cleaned.strip()) + "\n"
+
+    try:
+        orig_tree = ast.parse(source_code)
+        new_tree = ast.parse(func_code)
+    except SyntaxError as exc:
+        return False, source_code, f"Function syntax error at line {exc.lineno}: {exc.msg}", ""
+
+    if len(new_tree.body) != 1 or not isinstance(new_tree.body[0], ast.FunctionDef):
+        return False, source_code, "Surgical patch must define exactly one top-level function", ""
+
+    new_fn = new_tree.body[0]
+    if new_fn.name != func_name:
+        return False, source_code, f"Function name mismatch: expected '{func_name}', got '{new_fn.name}'", ""
+
+    orig_fn: ast.FunctionDef | None = None
+    for node in orig_tree.body:
+        if isinstance(node, ast.FunctionDef) and node.name == func_name:
+            orig_fn = node
+            break
+    if orig_fn is None:
+        return False, source_code, f"Original function '{func_name}' not found", ""
+
+    orig_args = [a.arg for a in orig_fn.args.args]
+    new_args = [a.arg for a in new_fn.args.args]
+    if orig_args != new_args:
+        return False, source_code, f"Signature mismatch on {func_name}: expected {orig_args}, got {new_args}", ""
+
+    lines = source_code.splitlines(keepends=True)
+    new_code = "".join(lines[: orig_fn.lineno - 1]) + func_code + "\n" + "".join(lines[orig_fn.end_lineno :])
+    if new_code.strip() == source_code.strip():
+        return False, source_code, f"No code delta inside {func_name}", ""
+
+    summary = f"Surgical function upgrade: {func_name}()"
+    return True, new_code, summary, func_code
 
 
 def ast_safety_check(code: str) -> tuple[bool, str]:
@@ -142,7 +276,7 @@ def run_blind_vision_quorum(
     report: dict[str, Any],
     memory: list[dict[str, Any]],
 ) -> tuple[bool, int, list[dict[str, Any]]]:
-    """Squad 1 (3 unique Vision models): 100% BLIND harsh Forza/GT7 visual evaluation (NO math score leak!)."""
+    """Squad 1 (3 unique Vision models): 100% BLIND defect-hunting rubric across all 4 bright studio views."""
     views = [Path(p) for p in (report.get("renders") or []) if Path(p).is_file()]
     sheet = Path(report.get("contact_sheet") or "")
     imgs_by_prov = {
@@ -154,19 +288,23 @@ def run_blind_vision_quorum(
     def build_prompt(ag: AgentSlot) -> str:
         return (
             f"You are {ag.role} ({ag.slot_id}), a brutal Lead Vehicle Artist from Forza Motorsport / Gran Turismo.\n"
-            "Inspect ONLY the 2x2 diagnostic contact sheet of a sports wheel + brake kit:\n"
-            "  Top-Left: Hero 3/4 | Top-Right: Macro Caliper & Tread Zoom | Bottom-Left: Horizontal Zebra Class-A | Bottom-Right: 50% Cutaway.\n\n"
-            "SCORE STRICTLY AGAINST REAL-WORLD AUTOMOTIVE STANDARDS (0-100 total = sum of 5 pillars, 0-20 each):\n"
-            "  1. Tire Realism (0-20): Must be matte dark charcoal rubber with deep visible 3D circumferential grooves, sculpted shoulder tread blocks, and smooth rounded sidewall. ZERO chrome/mirror reflection, ZERO polygon facets.\n"
-            "  2. Forged Alloy Rim (0-20): Muscular concave sculpted Y-spokes (not thin sticks), stepped outer lip, solid center cap, recessed hex lug bolts, and valve stem.\n"
-            "  3. 2-Piece Brake Rotor (0-20): Distinct dark center hat with mounting bobbins, brushed iron friction ring, sharp cross-drilled holes/slots, and vented outer edge.\n"
-            "  4. 6-Piston Brake Caliper (0-20): Bold sculpted crimson/red monoblock body with piston domes & bridge ribs, clearly visible behind spokes with clean clearance.\n"
-            "  5. Showroom Polish & Zebra Continuity (0-20): Smooth Class-A zebra stripes on rim/sidewall, crisp material contrast, zero floating or clipping parts.\n\n"
+            "Inspect ONLY this bright-studio 2x2 defect-hunting contact sheet (NO math scores are given):\n"
+            "  - Top-Left: Hero 3/4 Front (charcoal tire tone, embossed sidewall markings, 3D tread blocks & shoulder lugs, unified forged Y-spokes, caliper)\n"
+            "  - Top-Right: EXTREME MACRO on Hub, Lug Bolts & Spoke-to-Hub Joints (inspect for clipping/awkward seams!)\n"
+            "  - Bottom-Left: Inboard Back 3/4 View (inspect 2-piece rotor back + bobbins + cooling vanes, red caliper, DARK SINTERED BRAKE PADS + GUNMETAL BACKING PLATES, LOWER CROSSOVER PIPE, INBOARD BRAIDED HOSE + BANJO BOLT, bleeder nipple!)\n"
+            "  - Bottom-Right: 50% Cross-Section Cutaway (tire bead seating, rim barrel, vented rotor vanes, brake pad & caliper clearance)\n\n"
+            "SCORE STRICTLY (0-100 = sum of 5 pillars, 0-20 each):\n"
+            "  1. Tire Realism, Markings & Tone (0-20): Readable charcoal rubber (NEVER crushed pitch-black void, NEVER shiny chrome) with embossed sidewall text, crisp 3D tread blocks, notched center rib, and anchored shoulder buttress lugs.\n"
+            "  2. Spoke-to-Hub & Spoke-to-Barrel Joints (0-20): Seamless unified forged Y-spokes blending cleanly into hub and barrel (ZERO crossing bars, ZERO protruding square stubs).\n"
+            "  3. Brake Pads & Caliper Plumbing (0-20): Red 6-piston caliper WITH visible dark sintered brake pads + gunmetal steel backing plates, guide pins, lower crossover pipe, inboard banjo bolt + curved braided hydraulic hose, and bleeder valve.\n"
+            "  4. 2-Piece Vented Rotor & Hardware (0-20): Dark anodized center hat, front/back floating bobbins, crisp cross-drilled holes + J-hook slots, 3D internal cooling vanes, solid center cap, 5 hex lugs, anchored valve stem.\n"
+            "  5. Overall Showroom Polish (0-20): Clean fitment in cutaway, realistic metallic/rubber contrast, zero floating or clipping parts.\n\n"
             "HARD PENALTY CAPS:\n"
-            "  - If the tire looks glossy/chrome/plastic OR completely bald without 3D tread -> total vision_score MUST be <= 45.\n"
-            "  - If the rim spokes look like plain thin flat sticks without sculpting -> total vision_score MUST be <= 60.\n"
-            "  - Reserve 90+ ONLY for genuine AAA Forza-grade photorealistic geometry and materials.\n\n"
-            f"Historical defect rules to watch for:\n{mem_text}\n\n"
+            "  - If tire is crushed pitch-black OR shiny chrome -> vision_score MUST be <= 50.\n"
+            "  - If spokes awkwardly clip/overlap at the hub or stick out with square caps -> vision_score MUST be <= 55.\n"
+            "  - If caliper-to-rotor gap is hollow/missing brake pads OR missing brake pipes -> vision_score MUST be <= 65.\n"
+            "  - Reserve 93+ ONLY for genuine AAA Forza-grade geometry, seamless joints, real pads, and full brake plumbing.\n\n"
+            f"Historical defect rules:\n{mem_text}\n\n"
             "Respond ONLY with valid JSON:\n"
             '{"vision_score": <int 0-100>, "defects": [{"severity": "high|med|low", "part": "tire|rim|rotor|caliper", "issue": "...", "fix": "..."}]}'
         )
@@ -195,7 +333,13 @@ def run_blind_vision_quorum(
     return True, int(round(statistics.median(scores))), merged_defects
 
 
-def run_prerun_code_audit(council: MultiProviderCouncil, cand_code: str, memory: list[dict[str, Any]]) -> tuple[bool, str]:
+def run_prerun_code_audit(
+    council: MultiProviderCouncil,
+    audit_snippet: str,
+    patch_note: str,
+    memory: list[dict[str, Any]],
+) -> tuple[bool, str]:
+    """Squad 3 (6 unique Auditors): inspects the COMPLETE untruncated surgical patch/function."""
     auditors = council.squad("Squad-3-Auditors")
     if not auditors:
         return True, "No live auditors; AST + Layer-0 Blender gate active"
@@ -203,14 +347,16 @@ def run_prerun_code_audit(council: MultiProviderCouncil, cand_code: str, memory:
 
     def build_prompt(ag: AgentSlot) -> str:
         return (
-            f"You are {ag.role} ({ag.slot_id}). Audit this Blender 4.2.0 LTS Python file `parts/wheel_design.py`.\n"
-            "Reject ONLY for real crashes, Blender 4.2 incompatibilities, hardcoded sizes breaking 17/19/21-inch fuzzing, extra mesh objects beyond the 4 required, or collisions.\n"
+            f"You are {ag.role} ({ag.slot_id}). Audit this SURGICAL PATCH to Blender 4.2.0 LTS `parts/wheel_design.py`.\n"
+            f"Patch Scope: {patch_note}\n"
+            "Note: The rest of `wheel_design.py` is unchanged and AST-verified. Reject ONLY for real bugs inside this patch "
+            "(crashes, Blender 4.2 incompatibilities, hardcoded 19-inch sizes breaking 17/21-inch fuzzing, extra mesh objects, or collisions).\n"
             f"Regression rules:\n{mem_text}\n\n"
-            f"CODE:\n```python\n{cand_code[:14000]}\n```\n\n"
+            f"UNTRUNCATED PATCH:\n```python\n{audit_snippet}\n```\n\n"
             'Respond ONLY with JSON: {"approve": true|false, "reason": "short concrete finding"}'
         )
 
-    res = council.run_squad_parallel("Squad-3-Auditors", build_prompt, expect_json=True, max_tokens=2048)
+    res = council.run_squad_parallel("Squad-3-Auditors", build_prompt, expect_json=True, max_tokens=4096)
     approvals, rejects = 0, 0
     reject_reasons: list[str] = []
     for ag, txt, err in res:
@@ -233,44 +379,118 @@ def run_prerun_code_audit(council: MultiProviderCouncil, cand_code: str, memory:
     return passed, f"Quorum {approvals}/{voted} approved" + (f" | rejections={reject_reasons[:2]}" if not passed else "")
 
 
+def _pick_target_function(vision_defects: list[dict[str, Any]], iteration: int) -> str:
+    part_map = {
+        "rim": "_add_unified_forged_yspoke",
+        "spoke": "_add_unified_forged_yspoke",
+        "tire": "_build_tire",
+        "rotor": "_build_brake_rotor",
+        "caliper": "_build_brake_caliper",
+        "brake": "_build_brake_caliper",
+    }
+    for d in vision_defects:
+        p_str = str(d.get("part", "")).lower()
+        for key, fn in part_map.items():
+            if key in p_str:
+                return fn
+    cycle = ("_add_unified_forged_yspoke", "_build_brake_caliper", "_build_tire", "_build_brake_rotor")
+    return cycle[(iteration - 1) % len(cycle)]
+
+
 def run_competitive_coders(
     council: MultiProviderCouncil,
     champion_code: str,
+    design_params: dict[str, Any],
     math_audit: dict[str, Any],
     vision_defects: list[dict[str, Any]],
     failed_attempts: list[str],
     memory: list[dict[str, Any]],
-) -> list[tuple[AgentSlot, str]]:
-    mem_text = "\n".join(f"- [{d.get('id')}] {d.get('rule')}" for d in memory[-10:])
+    iteration: int,
+) -> list[tuple[AgentSlot, str, str, str]]:
+    """Surgical Squad-2: A04/A05 tune bounded DESIGN_PARAMS; A06 upgrades 1 exact AST-verified function."""
+    agents = council.squad("Squad-2-Coders")
+    if not agents:
+        return []
+    mem_text = "\n".join(f"- [{d.get('id')}] {d.get('rule')}" for d in memory[-8:])
+    checks = math_audit.get("checks") or {}
+    cur_tris = int(checks.get("total_tris", 22000))
+    rem_tris = max(0, 32000 - cur_tris)
+    cal_clear = checks.get("caliper_to_rim_min_clearance_mm", "N/A")
 
-    def build_prompt(ag: AgentSlot) -> str:
-        return (
-            f"You are {ag.role} ({ag.slot_id}), a Forza/GT7 Senior Blender 4.2.0 LTS Python CAD Engineer.\n"
-            "Upgrade `parts/wheel_design.py` to fix the Vision Artist defects and elevate photoreal automotive detail "
-            "(3D tire tread blocks & grooves, sculpted concave forged Y-spokes, stepped barrel lip, 2-piece vented rotor, "
-            "6-piston caliper domes/ribs) while keeping 100/100 Math across 17\", 19\", and 21\" ETRTO fuzz sizes and <= 32,000 tris.\n\n"
-            "HARD CONTRACT:\n"
-            "1. Keep `DESIGN_PARAMS` and `build_wheel_assembly(spec, engine)`.\n"
-            "2. Strictly 4 manifold mesh objects: `Tire_Rubber`, `Rim_Alloy`, `Brake_Rotor`, `Brake_Caliper`.\n"
-            "3. Derive ALL rotor/barrel/hub/caliper coordinates from `spec` (NEVER hardcode 19-inch radii!).\n"
-            "4. Allowed imports ONLY: `__future__`, `math`, `typing`, `bmesh`, `bpy`, `mathutils`.\n"
-            "5. NO `use_auto_smooth`, NO boolean modifiers, NO custom shader nodes (use ONLY `engine['materials'][name]`).\n"
-            "6. Keep symmetric Tire profile starting at `(0.0, r_bead + 0.014)` and preserve `barrel_faces` cylindrical UVs.\n"
-            "7. Output ONLY the full Python file inside a single ```python ... ``` fence.\n\n"
-            f"REGRESSION RULES:\n{mem_text}\n\n"
-            f"CURRENT MATH AUDIT:\n{json.dumps(math_audit, indent=2)}\n\n"
-            f"LEAD ARTIST VISION DEFECTS TO FIX:\n{json.dumps(vision_defects[:10], indent=2)}\n\n"
-            f"DO NOT REPEAT THESE FAILURES:\n{json.dumps(failed_attempts[-5:], indent=2)}\n\n"
-            f"CURRENT CHAMPION CODE:\n```python\n{champion_code}\n```"
-        )
+    def call_coder(idx: int, ag: AgentSlot) -> tuple[AgentSlot, str | None, str, str, str | None]:
+        if ag.slot_id in ("A04", "A05"):
+            focus = (
+                "Focus on Y-spoke stem/arm muscularity, concavity, tip angle, and caliper sweep proportions."
+                if ag.slot_id == "A04"
+                else "Focus on rim satin titanium/gunmetal color & roughness, Brembo caliper tone, and 3D tread block relief."
+            )
+            prompt = (
+                f"You are {ag.role} ({ag.slot_id}), a Forza/GT7 Automotive CAD Parameter Specialist.\n"
+                f"{focus}\n"
+                "Propose a surgical `DESIGN_PARAMS` JSON update to elevate visual realism WITHOUT breaking 100/100 Math.\n\n"
+                f"CURRENT DESIGN_PARAMS:\n{json.dumps(design_params, indent=2)}\n\n"
+                f"ALLOWED BOUNDS:\n{json.dumps(PARAM_BOUNDS, indent=2)}\n"
+                "Also allowed: `rim_color_rgb` [r,g,b], `caliper_color_rgb` [r,g,b], `tread_blocks_around` (40/44/48/52/56).\n\n"
+                f"VISION DEFECTS:\n{json.dumps(vision_defects[:8], indent=2)}\n\n"
+                f"AVOID PAST FAILURES:\n{json.dumps(failed_attempts[-4:], indent=2)}\n\n"
+                'Respond ONLY with JSON: {"params": {<only keys to update>}, "rationale": "short reason"}'
+            )
+            try:
+                raw = council._call_single(ag, prompt, None, expect_json=True, max_tokens=2048, stagger_s=idx * 0.6)
+                obj = extract_json_object(raw)
+                patch = obj.get("params") if isinstance(obj.get("params"), dict) else obj
+                ok_p, new_code, summary, diff_text = apply_design_params_patch(champion_code, patch)
+                if not ok_p:
+                    return ag, None, "", "", summary
+                return ag, new_code, summary, diff_text, None
+            except Exception as exc:
+                return ag, None, "", "", str(exc)
+        else:
+            target_fn = _pick_target_function(vision_defects, iteration)
+            current_fn_src = extract_function_source(champion_code, target_fn)
+            if not current_fn_src:
+                return ag, None, "", "", f"Could not extract {target_fn}()"
+            prompt = (
+                f"You are {ag.role} ({ag.slot_id}), a Forza/GT7 Senior Blender 4.2.0 LTS Python CAD Engineer.\n"
+                f"Upgrade ONLY the single function `{target_fn}` to fix the Lead Artist's visual defects while preserving "
+                "all existing features, exact function signature, helper calls, 3-size ETRTO scaling (17/19/21\"), and zero collisions.\n\n"
+                f"LIVE TELEMETRY: current_tris={cur_tris} (remaining budget <= {rem_tris} tris to stay under 32,000 cap) | "
+                f"caliper_to_rim_clearance={cal_clear} mm (must stay >= 4.0 mm).\n\n"
+                "HARD CONTRACT:\n"
+                f"1. Keep the EXACT signature of `def {target_fn}(...)`.\n"
+                "2. Do NOT remove any existing sub-parts (brake pads, backing plates, guide pins, spring clip, brake pipes, braided hose, cooling vanes, tread blocks, buttress lugs, valve stem).\n"
+                "3. Allowed existing module helpers: `_assign_mat`, `_add_closed_cylinder`, `_add_curved_arc_slab`, `_add_curved_pipe`, "
+                "`_add_radial_valve_stem`, `_add_tread_block`, `_add_shoulder_buttress_lug`, `_add_clean_box_uv`, `_spoke_x_and_ht`, "
+                "`_sweep_sculpted_strut`, `_add_unified_forged_yspoke`, `DESIGN_PARAMS`, `math`, `bmesh`, `bpy`, `Vector`.\n"
+                "4. NO `use_auto_smooth`, NO boolean modifiers, NO extra mesh objects.\n\n"
+                f"REGRESSION RULES:\n{mem_text}\n\n"
+                f"VISION DEFECTS:\n{json.dumps(vision_defects[:8], indent=2)}\n\n"
+                f"DO NOT REPEAT:\n{json.dumps(failed_attempts[-4:], indent=2)}\n\n"
+                f"CURRENT `{target_fn}` IMPLEMENTATION:\n```python\n{current_fn_src}\n```\n\n"
+                'Respond ONLY with valid JSON: {"function_name": "' + target_fn + '", "code": "<full updated def ... function source>"}'
+            )
+            try:
+                raw = council._call_single(ag, prompt, None, expect_json=True, max_tokens=8192, stagger_s=idx * 0.6)
+                obj = extract_json_object(raw)
+                fn_name = str(obj.get("function_name") or target_fn)
+                fn_code = str(obj.get("code") or "")
+                ok_f, new_code, summary, diff_text = apply_function_patch(champion_code, fn_name, fn_code)
+                if not ok_f:
+                    return ag, None, "", "", summary
+                return ag, new_code, summary, diff_text, None
+            except Exception as exc:
+                return ag, None, "", "", str(exc)
 
-    raw_res = council.run_squad_parallel("Squad-2-Coders", build_prompt, expect_json=False, max_tokens=16384)
-    candidates: list[tuple[AgentSlot, str]] = []
-    for ag, txt, err in raw_res:
-        if err or not txt:
-            print(f"  [CODER {ag.slot_id} {ag.provider}/{ag.model}] ERR: {err}", flush=True)
-            continue
-        candidates.append((ag, extract_python_source(txt)))
+    candidates: list[tuple[AgentSlot, str, str, str]] = []
+    with ThreadPoolExecutor(max_workers=len(agents)) as ex:
+        futs = [ex.submit(call_coder, i, ag) for i, ag in enumerate(agents)]
+        for fut in as_completed(futs):
+            ag, code, summary, diff_text, err = fut.result()
+            if err or not code:
+                print(f"  [CODER {ag.slot_id} {ag.provider}/{ag.model}] SKIP/ERR: {err}", flush=True)
+            else:
+                candidates.append((ag, code, summary, diff_text))
+    candidates.sort(key=lambda item: item[0].slot_id)
     return candidates
 
 
@@ -289,7 +509,7 @@ def run_tribunal_and_memory_update(
             'Respond ONLY with JSON: {"verdict": "SHIP|ITERATE", "summary": "1-sentence buyer verdict", "new_memory_rule": null or {"part": "tire|rim|rotor|caliper", "symptom": "...", "root_cause": "...", "rule": "..."}}'
         )
 
-    res = council.run_squad_parallel("Squad-4-Tribunal", build_prompt, expect_json=True, max_tokens=2048)
+    res = council.run_squad_parallel("Squad-4-Tribunal", build_prompt, expect_json=True, max_tokens=4096)
     verdicts: list[str] = []
     existing_rules = {str(d.get("rule", "")).lower().strip() for d in memory}
     next_id = len(memory) + 1
@@ -430,7 +650,7 @@ def main() -> int:
     p.add_argument("--max-iterations", type=int, default=3)
     p.add_argument("--max-minutes", type=int, default=70)
     p.add_argument("--tex-size", type=int, default=2048)
-    p.add_argument("--render-res", type=int, default=640)
+    p.add_argument("--render-res", type=int, default=768)
     p.add_argument("--render-samples", type=int, default=28)
     p.add_argument("--target-vision", type=int, default=97)
     args = p.parse_args()
@@ -495,21 +715,23 @@ def main() -> int:
                 print(f"[EVOLVE] Target perfection reached (Math=100, Blind Vision={champion['vision_score']})!", flush=True)
                 break
 
-            print(f"\n=== ITERATION {it}/{max_iters}: Squad-2 Competitive Coders ===", flush=True)
+            print(f"\n=== ITERATION {it}/{max_iters}: Squad-2 Surgical Coders ===", flush=True)
             proposals = run_competitive_coders(
                 council,
                 champion["code"],
+                champion["report"].get("design_params") or {},
                 champion["report"]["audit"],
                 champion["vision_defects"],
                 failed_attempts,
                 memory,
+                it,
             )
             if not proposals:
-                history.append({"iteration": it, "coder": "SQUAD-2", "status": "NO_PROPOSALS", "reason": "All coders returned error"})
+                history.append({"iteration": it, "coder": "SQUAD-2", "status": "NO_PROPOSALS", "reason": "All coders returned error or no delta"})
                 continue
 
             round_winners: list[dict[str, Any]] = []
-            for idx_c, (coder_ag, cand_code) in enumerate(proposals):
+            for idx_c, (coder_ag, cand_code, patch_note, audit_snippet) in enumerate(proposals):
                 tag = f"{coder_ag.slot_id}:{coder_ag.provider}"
                 safe, safe_msg = ast_safety_check(cand_code)
                 if not safe:
@@ -517,7 +739,7 @@ def main() -> int:
                     history.append({"iteration": it, "coder": tag, "status": "AST_REJECTED", "reason": safe_msg})
                     continue
 
-                audit_ok, audit_msg = run_prerun_code_audit(council, cand_code, memory)
+                audit_ok, audit_msg = run_prerun_code_audit(council, audit_snippet, patch_note, memory)
                 if not audit_ok:
                     failed_attempts.append(f"{tag} Squad-3 blocked: {audit_msg}")
                     history.append({"iteration": it, "coder": tag, "status": "AUDIT_REJECTED", "reason": audit_msg})
@@ -548,6 +770,7 @@ def main() -> int:
                     continue
 
                 better, reason = is_strictly_better(c_math, c_vis, champion["math_score"], champion["vision_score"])
+                full_reason = f"{reason} ({patch_note})"
                 if better:
                     round_winners.append({
                         "iteration": it,
@@ -561,11 +784,11 @@ def main() -> int:
                         "vision_valid": True,
                         "vision_defects": c_defs,
                         "total_tris": c_tris,
-                        "reason": reason,
+                        "reason": full_reason,
                     })
                 else:
-                    failed_attempts.append(f"{tag} {reason}")
-                    history.append({"iteration": it, "coder": tag, "status": "ROLLBACK", "math_score": c_math, "vision_score": c_vis, "total_tris": c_tris, "reason": reason})
+                    failed_attempts.append(f"{tag} {full_reason}")
+                    history.append({"iteration": it, "coder": tag, "status": "ROLLBACK", "math_score": c_math, "vision_score": c_vis, "total_tris": c_tris, "reason": full_reason})
 
             if round_winners:
                 round_winners.sort(key=lambda c: (c["math_score"], c["vision_score"]), reverse=True)

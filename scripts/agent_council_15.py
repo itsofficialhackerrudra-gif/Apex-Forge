@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
-"""Apex-Forge True 15-Agent Multi-Provider Orchestrator — Production v4.5 (Forensic Verified).
+"""Apex-Forge True 15-Agent Multi-Provider Orchestrator — Production v4.7 (Fast + Reliable).
 
-Verified fixes:
-  - Strips both closed `<think>...</think>` AND truncated unclosed `<think>.*$` reasoning traces.
-  - Filters OpenRouter `:free` non-text/audio/guard/embedding models & verifies text output modality.
-  - Filters Gemini `thought: True` parts, `*-image`/`*-live`/`*-tts` models, and Cohere `thinking` blocks.
-  - Validates JSON inside `_call_single()` when `expect_json=True`, auto hot-swapping bad responders.
-  - Logs raw response keys on NVIDIA if `raw=0` so discovery is 100% transparent.
+Live-tuned upgrades:
+  - Adds Cohere `command-a-vision-*` into Vision Pool with native Cohere v2 image_url support.
+  - Excludes Cohere `translate` models from code auditor roles.
+  - Smart Provider Circuit Breaker: disables a provider on HTTP 401/402/403 OR 4 consecutive
+    transport/HTTP failures with 0 successes so dead providers stop stalling the pipeline.
+  - Fast role-aware timeouts (45s for Vision/Auditors/Tribunal, 100s for Coders) + max 2 swaps
+    per call so reserve models are never exhausted before Squad-4 runs.
+  - Allows up to 16384 output tokens on Groq coders (stops Qwen3 mid-function truncation).
+  - Rejects reasoning-only outputs that become empty after stripping `<think>` blocks.
+  - Compact JPEG contact sheet + `Last Error` column in Attendance Table.
 """
 
 from __future__ import annotations
@@ -24,7 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-USER_AGENT = "ApexForge-15Agent/4.5"
+USER_AGENT = "ApexForge-15Agent/4.7"
 
 SLOT_BLUEPRINT: list[tuple[str, str, str, bool]] = [
     ("A01", "Squad-1-Vision", "Silhouette & Proportion Vision Scanner", True),
@@ -72,11 +76,11 @@ class AgentSlot:
     def record_err(self, err: str) -> None:
         with self._lock:
             self.calls_err += 1
-            self.last_error = err[:160]
+            self.last_error = err.replace("\n", " ").replace("|", "/")[:140]
 
 
 def strip_think_blocks(text: str) -> str:
-    """Remove closed `<think>...</think>` AND truncated unclosed `<think>...` reasoning traces."""
+    """Remove closed `<think>...</think>` AND truncated unclosed `<think>...` traces."""
     cleaned = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL | re.IGNORECASE)
     cleaned = re.sub(r"<think>.*$", "", cleaned, flags=re.DOTALL | re.IGNORECASE)
     return cleaned.strip()
@@ -97,12 +101,36 @@ def extract_json_object(raw: str) -> dict[str, Any]:
     raise ValueError("No valid JSON object found in agent response")
 
 
+def _mime_for(path: Path) -> str:
+    return "image/jpeg" if path.suffix.lower() in (".jpg", ".jpeg") else "image/png"
+
+
+def _pick_compact_images(images: list[Path] | None) -> list[Path]:
+    if not images:
+        return []
+    for p in images:
+        if p.is_file() and "vlm" in p.name.lower() and p.suffix.lower() in (".jpg", ".jpeg"):
+            return [p]
+    cand = images[0].parent / "00_contact_sheet_vlm.jpg"
+    if cand.is_file():
+        return [cand]
+    return [p for p in images[:1] if p.is_file()]
+
+
+class TransportError(RuntimeError):
+    """Raised for network, timeout, or HTTP failures (eligible for provider circuit breaker)."""
+
+    def __init__(self, message: str, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
 def http_json(
     url: str,
     payload: dict[str, Any] | None = None,
     headers: dict[str, str] | None = None,
-    timeout: int = 110,
-    retries: int = 2,
+    timeout: int = 45,
+    retries: int = 1,
 ) -> Any:
     hdrs = {"Content-Type": "application/json", "User-Agent": USER_AGENT}
     if headers:
@@ -120,18 +148,18 @@ def http_json(
                 body = exc.read().decode("utf-8", errors="ignore")[:220]
             except Exception:
                 pass
-            last_exc = RuntimeError(f"HTTP {exc.code}: {body or exc.reason}")
+            last_exc = TransportError(f"HTTP {exc.code}: {body or exc.reason}", status_code=exc.code)
             if exc.code in (429, 500, 502, 503, 504) and attempt < retries:
-                time.sleep(3 * (attempt + 1))
+                time.sleep(2 * (attempt + 1))
                 continue
             raise last_exc
         except Exception as exc:
-            last_exc = exc
+            last_exc = TransportError(str(exc), status_code=None)
             if attempt < retries:
                 time.sleep(2 * (attempt + 1))
                 continue
-            raise
-    raise RuntimeError(f"HTTP failed: {last_exc}")
+            raise last_exc
+    raise TransportError(f"HTTP failed: {last_exc}")
 
 
 class MultiProviderCouncil:
@@ -147,6 +175,10 @@ class MultiProviderCouncil:
         self.text_pool: list[tuple[str, str]] = []
         self.used_models: set[tuple[str, str]] = set()
         self.dead_models: set[tuple[str, str]] = set()
+        self.dead_providers: set[str] = set()
+        self._prov_stats: dict[str, dict[str, int]] = {
+            p: {"ok": 0, "consec_err": 0} for p in self.keys
+        }
         self._pool_lock = threading.Lock()
         self.roster: list[AgentSlot] = []
         self.discovery_notes: dict[str, str] = {}
@@ -155,7 +187,7 @@ class MultiProviderCouncil:
         data = http_json(f"https://generativelanguage.googleapis.com/v1beta/models?key={key}", timeout=25, retries=1)
         valid: list[str] = []
         bad = (
-            "embedding", "aqa", "imagen", "veo", "tts", "audio", "robotics",
+            "embedding", "aqa", "imagen", "veo", "tts", "audio", "robotics", "customtools",
             "thinking-exp", "image", "computer-use", "deep-research", "learnlm", "live", "transcribe",
         )
         for m in (data.get("models") or []):
@@ -165,8 +197,8 @@ class MultiProviderCouncil:
                 if not any(b in short.lower() for b in bad):
                     valid.append(short)
         prefs = (
-            "gemini-2.5-flash", "gemini-3-flash", "gemini-2.5-pro", "gemini-3-pro",
-            "gemini-2.0-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash-lite", "gemini-1.5-flash",
+            "gemini-2.5-flash", "gemini-flash-lite-latest", "gemini-2.5-flash-lite",
+            "gemini-2.0-flash", "gemini-2.5-pro", "gemini-3-flash", "gemini-2.0-flash-lite",
         )
         ordered: list[str] = []
         for p in prefs:
@@ -192,7 +224,7 @@ class MultiProviderCouncil:
             if any(v in low for v in ("vision", "llama-4-scout", "llama-4-maverick")):
                 vis.append(mid)
             txt.append(mid)
-        prefs = ("llama-3.3-70b", "qwen", "gpt-oss-120b", "gpt-oss", "deepseek", "llama-4", "llama-3.1")
+        prefs = ("qwen", "llama-3.3-70b", "gpt-oss-120b", "gpt-oss-20b", "deepseek", "llama-4", "llama-3.1")
         txt.sort(key=lambda x: next((i for i, p in enumerate(prefs) if p in x.lower()), 99))
         return vis[:4], txt[:8], f"OK (vision={len(vis[:4])}, text={len(txt[:8])})"
 
@@ -215,23 +247,18 @@ class MultiProviderCouncil:
             out_mods = arch.get("output_modalities") or []
             if out_mods and "text" not in out_mods:
                 continue
-            if "image" in in_mods or "vl" in low or "vision" in low or "gemini" in low:
+            if "image" in in_mods or "vl" in low or "vision" in low or "gemini" in low or "gemma-4" in low:
                 vis.append(mid)
             txt.append(mid)
-        prefs = ("qwen", "deepseek", "llama", "gemini", "gemma", "mistral")
-        vis.sort(key=lambda x: next((i for i, p in enumerate(prefs) if p in x.lower()), 99))
-        txt.sort(key=lambda x: next((i for i, p in enumerate(prefs) if p in x.lower()), 99))
+        prefs_vis = ("gemma", "qwen", "llama", "gemini", "mistral")
+        prefs_txt = ("qwen", "deepseek", "llama", "gemma", "nemotron", "mistral")
+        vis.sort(key=lambda x: (1 if ("reasoning" in x.lower() or "omni" in x.lower()) else 0, next((i for i, p in enumerate(prefs_vis) if p in x.lower()), 99)))
+        txt.sort(key=lambda x: (1 if ("reasoning" in x.lower() or "omni" in x.lower()) else 0, next((i for i, p in enumerate(prefs_txt) if p in x.lower()), 99)))
         return vis[:8], txt[:14], f"OK (vision={len(vis[:8])}, text={len(txt[:14])})"
 
     def _discover_nvidia(self, key: str) -> tuple[list[str], list[str], str]:
         data = http_json("https://integrate.api.nvidia.com/v1/models", headers={"Authorization": f"Bearer {key}"}, timeout=30, retries=1)
-        if isinstance(data, list):
-            raw_items = data
-        elif isinstance(data, dict):
-            raw_items = data.get("data") or data.get("models") or []
-        else:
-            raw_items = []
-
+        raw_items = data if isinstance(data, list) else (data.get("data") or data.get("models") or [] if isinstance(data, dict) else [])
         vis, txt, fallback_txt = [], [], []
         bad = (
             "embed", "rerank", "bge", "clip", "sdxl", "flux", "audio", "parakeet", "canary",
@@ -241,7 +268,6 @@ class MultiProviderCouncil:
         )
         good_txt = ("qwen", "deepseek", "llama", "nemotron", "mistral", "codestral", "phi-", "gemma", "mixtral", "glm", "kimi", "gpt-oss")
         good_vis = ("llama-4", "vision", "-vl", "pixtral", "neva", "vila", "kosmos")
-
         for m in raw_items:
             mid = str(m.get("id") or m.get("name") or "") if isinstance(m, dict) else str(m)
             low = mid.lower()
@@ -253,27 +279,30 @@ class MultiProviderCouncil:
                 txt.append(mid)
             else:
                 fallback_txt.append(mid)
-
         if not txt and fallback_txt:
             txt = fallback_txt
-
-        prefs = ("qwen2.5-coder", "deepseek-v3", "deepseek-r1", "llama-3.3", "qwen", "nemotron", "codestral", "mistral", "llama-4", "llama-3.1")
+        prefs = ("llama-3.3", "qwen2.5-coder", "deepseek-v3", "mistral", "qwen", "nemotron", "llama-4", "llama-3.1")
         txt.sort(key=lambda x: next((i for i, p in enumerate(prefs) if p in x.lower()), 99))
         vis.sort(key=lambda x: next((i for i, p in enumerate(prefs) if p in x.lower()), 99))
-        extra = f", keys={list(data.keys())[:4]}" if isinstance(data, dict) and not raw_items else ""
-        return vis[:6], txt[:12], f"OK (raw={len(raw_items)}, vision={len(vis[:6])}, text={len(txt[:12])}{extra})"
+        return vis[:6], txt[:12], f"OK (raw={len(raw_items)}, vision={len(vis[:6])}, text={len(txt[:12])})"
 
     def _discover_cohere(self, key: str) -> tuple[list[str], list[str], str]:
         data = http_json("https://api.cohere.com/v1/models?endpoint=chat", headers={"Authorization": f"Bearer {key}"}, timeout=25, retries=1)
-        txt = []
+        vis, txt = [], []
         for m in (data.get("models") or []):
             mid = str(m.get("name") or "")
             low = mid.lower()
-            if mid and ("command" in low or "c4ai" in low) and "nightly" not in low:
-                txt.append(mid)
-        prefs = ("command-a", "command-r-plus", "command-r7b", "command-r")
+            if not mid or "nightly" in low or "translate" in low:
+                continue
+            if "command" in low or "c4ai" in low:
+                if "vision" in low:
+                    vis.append(mid)
+                else:
+                    txt.append(mid)
+        prefs = ("command-a-03", "command-a-plus", "command-a-reasoning", "command-r-plus", "command-r")
         txt.sort(key=lambda x: next((i for i, p in enumerate(prefs) if p in x.lower()), 99))
-        return [], txt[:5], f"OK (vision=0, text={len(txt[:5])})"
+        vis.sort(key=lambda x: 0 if "command-a-vision" in x.lower() else 1)
+        return vis[:3], txt[:6], f"OK (vision={len(vis[:3])}, text={len(txt[:6])})"
 
     def discover_and_assign_15_agents(self) -> list[AgentSlot]:
         disc_funcs = {
@@ -314,10 +343,12 @@ class MultiProviderCouncil:
                             out.append(pair)
             return out
 
-        self.vision_pool = interleave(per_prov_vis, ["google", "openrouter", "nvidia", "groq"])
-        self.text_pool = interleave(per_prov_txt, ["google", "groq", "nvidia", "openrouter", "cohere"])
+        self.vision_pool = interleave(per_prov_vis, ["google", "cohere", "openrouter", "nvidia", "groq"])
+        self.text_pool = interleave(per_prov_txt, ["groq", "cohere", "google", "openrouter", "nvidia"])
         self.used_models.clear()
         self.dead_models.clear()
+        self.dead_providers.clear()
+        self._prov_stats = {p: {"ok": 0, "consec_err": 0} for p in self.keys}
         self.roster = []
 
         for slot_id, squad, role, needs_vis in SLOT_BLUEPRINT:
@@ -332,20 +363,49 @@ class MultiProviderCouncil:
 
         return self.roster
 
+    def _record_provider_ok(self, prov: str) -> None:
+        with self._pool_lock:
+            st = self._prov_stats.setdefault(prov, {"ok": 0, "consec_err": 0})
+            st["ok"] += 1
+            st["consec_err"] = 0
+
+    def _record_provider_fail(self, prov: str, is_transport: bool, fatal_http: bool) -> bool:
+        """Update provider health and trip circuit breaker on 401/402/403 OR 4 consec transport fails with 0 OKs."""
+        with self._pool_lock:
+            st = self._prov_stats.setdefault(prov, {"ok": 0, "consec_err": 0})
+            if fatal_http:
+                if prov not in self.dead_providers:
+                    self.dead_providers.add(prov)
+                    print(f"  [CIRCUIT-BREAKER] Provider '{prov}' disabled (HTTP 401/402/403)", flush=True)
+                return True
+            if is_transport:
+                st["consec_err"] += 1
+                if st["ok"] == 0 and st["consec_err"] >= 4:
+                    if prov not in self.dead_providers:
+                        self.dead_providers.add(prov)
+                        print(f"  [CIRCUIT-BREAKER] Provider '{prov}' disabled (4 consecutive failures, 0 successes)", flush=True)
+                    return True
+            return False
+
     def _hot_swap_slot(self, slot: AgentSlot) -> bool:
-        """Atomically swap a failing slot to an UNUSED unique model from the reserve pool (0% cloning)."""
+        """Atomically swap a failing slot to an UNUSED unique model, preferring another healthy provider."""
         with self._pool_lock:
             old_pair = (slot.provider, slot.model)
             self.dead_models.add(old_pair)
             pool = self.vision_pool if slot.needs_vision else self.text_pool
-            for prov, mod in pool:
-                pair = (prov, mod)
-                if pair not in self.used_models and pair not in self.dead_models:
-                    self.used_models.add(pair)
-                    slot.provider, slot.model = prov, mod
-                    slot.swaps += 1
-                    print(f"  [HOT-SWAP {slot.slot_id}] {old_pair[0]}/{old_pair[1]} -> {prov}/{mod}", flush=True)
-                    return True
+            for prefer_other in (True, False):
+                for prov, mod in pool:
+                    if prov in self.dead_providers:
+                        continue
+                    if prefer_other and prov == old_pair[0]:
+                        continue
+                    pair = (prov, mod)
+                    if pair not in self.used_models and pair not in self.dead_models:
+                        self.used_models.add(pair)
+                        slot.provider, slot.model = prov, mod
+                        slot.swaps += 1
+                        print(f"  [HOT-SWAP {slot.slot_id}] {old_pair[0]}/{old_pair[1]} -> {prov}/{mod}", flush=True)
+                        return True
             return False
 
     def squad(self, squad_name: str) -> list[AgentSlot]:
@@ -359,13 +419,20 @@ class MultiProviderCouncil:
         images: list[Path] | None,
         expect_json: bool,
         max_tokens: int,
+        timeout_s: int,
     ) -> str:
         key = self.keys[prov]
+        compact_imgs = _pick_compact_images(images)
+
         if prov == "google":
             parts: list[dict[str, Any]] = [{"text": prompt}]
-            for ip in (images or []):
-                if ip.is_file():
-                    parts.append({"inline_data": {"mime_type": "image/png", "data": base64.b64encode(ip.read_bytes()).decode("ascii")}})
+            for ip in compact_imgs:
+                parts.append({
+                    "inline_data": {
+                        "mime_type": _mime_for(ip),
+                        "data": base64.b64encode(ip.read_bytes()).decode("ascii"),
+                    }
+                })
             eff_max = max_tokens if ("2.5" in mod or "gemini-3" in mod) else min(max_tokens, 8192)
             gen_cfg: dict[str, Any] = {"temperature": 0.25, "maxOutputTokens": eff_max}
             if expect_json:
@@ -373,8 +440,8 @@ class MultiProviderCouncil:
             resp = http_json(
                 f"https://generativelanguage.googleapis.com/v1beta/models/{mod}:generateContent?key={key}",
                 payload={"contents": [{"role": "user", "parts": parts}], "generationConfig": gen_cfg},
-                timeout=150,
-                retries=2,
+                timeout=timeout_s,
+                retries=1,
             )
             cands = resp.get("candidates") or []
             if not cands:
@@ -395,24 +462,28 @@ class MultiProviderCouncil:
             if prov == "openrouter":
                 hdrs["HTTP-Referer"] = "https://github.com/apex-forge"
                 hdrs["X-Title"] = "ApexForge"
-            if images:
-                chosen = [images[0]]
+            if compact_imgs:
                 content: Any = [{"type": "text", "text": prompt}]
-                for ip in chosen:
-                    if ip.is_file():
-                        b64 = base64.b64encode(ip.read_bytes()).decode("ascii")
-                        content.append({"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}})
+                for ip in compact_imgs:
+                    b64 = base64.b64encode(ip.read_bytes()).decode("ascii")
+                    content.append({"type": "image_url", "image_url": {"url": f"data:{_mime_for(ip)};base64,{b64}"}})
             else:
                 content = prompt
+            if prov == "groq":
+                eff_max = min(max_tokens, 8192) if "llama-3.1-8b" in mod.lower() else min(max_tokens, 16384)
+            else:
+                eff_max = min(max_tokens, 8192)
             payload: dict[str, Any] = {
                 "model": mod,
                 "messages": [{"role": "user", "content": content}],
                 "temperature": 0.25,
-                "max_tokens": min(max_tokens, 8192),
+                "max_tokens": eff_max,
             }
-            resp = http_json(url_map[prov], payload=payload, headers=hdrs, timeout=150, retries=1)
-            msg_obj = (resp.get("choices") or [{}])[0].get("message") or {}
-            msg = msg_obj.get("content")
+            resp = http_json(url_map[prov], payload=payload, headers=hdrs, timeout=timeout_s, retries=1)
+            choices = resp.get("choices") or []
+            if not choices:
+                raise RuntimeError(f"Empty choices in {prov} response")
+            msg = (choices[0].get("message") or {}).get("content")
             if msg is None:
                 raise RuntimeError("Model returned null content (exhausted tokens in reasoning)")
             if isinstance(msg, list):
@@ -424,16 +495,26 @@ class MultiProviderCouncil:
             return str(msg).strip()
 
         if prov == "cohere":
+            if compact_imgs:
+                cohere_content: Any = [{"type": "text", "text": prompt}]
+                for ip in compact_imgs:
+                    b64 = base64.b64encode(ip.read_bytes()).decode("ascii")
+                    cohere_content.append({
+                        "type": "image_url",
+                        "image_url": {"url": f"data:{_mime_for(ip)};base64,{b64}"},
+                    })
+            else:
+                cohere_content = prompt
             resp = http_json(
                 "https://api.cohere.com/v2/chat",
                 payload={
                     "model": mod,
-                    "messages": [{"role": "user", "content": prompt}],
+                    "messages": [{"role": "user", "content": cohere_content}],
                     "temperature": 0.2,
                     "max_tokens": min(max_tokens, 8192),
                 },
                 headers={"Authorization": f"Bearer {key}"},
-                timeout=120,
+                timeout=timeout_s,
                 retries=1,
             )
             blocks = (resp.get("message") or {}).get("content") or []
@@ -455,28 +536,46 @@ class MultiProviderCouncil:
         images_by_provider: dict[str, list[Path]] | None = None,
         expect_json: bool = False,
         max_tokens: int = 4096,
+        stagger_s: float = 0.0,
     ) -> str:
+        if stagger_s > 0.0:
+            time.sleep(stagger_s)
+
+        timeout_s = 100 if (slot.squad == "Squad-2-Coders" or max_tokens > 4096) else 45
         last_exc: Exception | None = None
-        for attempt in range(3):
+        fail_swaps = 0
+        max_fail_swaps = 2
+
+        while True:
+            if slot.provider in self.dead_providers:
+                if not self._hot_swap_slot(slot):
+                    raise RuntimeError(f"No healthy reserve models left for {slot.slot_id}")
+
+            prov, mod = slot.provider, slot.model
             t0 = time.time()
             imgs = None
             if slot.needs_vision and images_by_provider:
-                imgs = images_by_provider.get(slot.provider) or images_by_provider.get("default")
+                imgs = images_by_provider.get(prov) or images_by_provider.get("default")
+
             try:
-                text = self._call_provider_once(slot.provider, slot.model, prompt, imgs, expect_json, max_tokens)
-                if not text:
-                    raise RuntimeError("Empty text response")
+                text = self._call_provider_once(prov, mod, prompt, imgs, expect_json, max_tokens, timeout_s)
+                if not text or not strip_think_blocks(text):
+                    raise RuntimeError("Empty answer after stripping reasoning trace")
                 if expect_json:
                     extract_json_object(text)
+                self._record_provider_ok(prov)
                 slot.record_ok(time.time() - t0)
                 return text
             except Exception as exc:
                 last_exc = exc
+                is_transport = isinstance(exc, TransportError)
+                fatal_http = isinstance(exc, TransportError) and exc.status_code in (401, 402, 403)
+                self._record_provider_fail(prov, is_transport=is_transport, fatal_http=fatal_http)
                 slot.record_err(str(exc))
-                if attempt < 2 and self._hot_swap_slot(slot):
+                if fail_swaps < max_fail_swaps and self._hot_swap_slot(slot):
+                    fail_swaps += 1
                     continue
-                raise
-        raise RuntimeError(f"Slot {slot.slot_id} exhausted retries: {last_exc}")
+                raise RuntimeError(f"Slot {slot.slot_id} ({prov}/{mod}) failed: {last_exc}") from last_exc
 
     def run_squad_parallel(
         self,
@@ -492,8 +591,16 @@ class MultiProviderCouncil:
         results: list[tuple[AgentSlot, str | None, str | None]] = []
         with ThreadPoolExecutor(max_workers=len(agents)) as ex:
             futs = {
-                ex.submit(self._call_single, ag, prompt_builder(ag), images_by_provider, expect_json, max_tokens): ag
-                for ag in agents
+                ex.submit(
+                    self._call_single,
+                    ag,
+                    prompt_builder(ag),
+                    images_by_provider,
+                    expect_json,
+                    max_tokens,
+                    idx * 0.6,
+                ): ag
+                for idx, ag in enumerate(agents)
             }
             for fut in as_completed(futs):
                 ag = futs[fut]
@@ -511,14 +618,16 @@ class MultiProviderCouncil:
             f"### 15-Agent Live Attendance (`Assigned: {active_cnt}/15` | `Responded Live: {responded_cnt}/15`)",
             "",
             f"- **Provider Discovery:** `{json.dumps(self.discovery_notes)}`",
+            f"- **Disabled Providers (Circuit Breaker):** `{sorted(self.dead_providers)}`",
             "",
-            "| Slot | Squad | Role | Provider | Model | OK/Err (Swaps) | Avg Latency | Status |",
+            "| Slot | Squad | Provider | Model | OK/Err (Swaps) | Latency | Status | Last Error |",
             "|---|---|---|---|---|---|---|---|",
         ]
         for a in self.roster:
             avg_t = f"{(a.total_latency_s / a.calls_ok):.1f}s" if a.calls_ok else "-"
             status = "LIVE_OK" if a.calls_ok > 0 else ("ERROR" if a.calls_err > 0 else ("ASSIGNED_IDLE" if a.active else "UNASSIGNED"))
+            err_col = a.last_error[:70] if (a.calls_ok == 0 and a.last_error) else "-"
             lines.append(
-                f"| `{a.slot_id}` | `{a.squad}` | {a.role} | `{a.provider}` | `{a.model}` | `{a.calls_ok}/{a.calls_err} ({a.swaps})` | {avg_t} | `{status}` |"
+                f"| `{a.slot_id}` | `{a.squad}` | `{a.provider}` | `{a.model}` | `{a.calls_ok}/{a.calls_err} ({a.swaps})` | {avg_t} | `{status}` | {err_col} |"
             )
         return lines

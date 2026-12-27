@@ -1,19 +1,23 @@
-name: Auto-Evolve Parametric Wheel (Zero-Regression)
+name: Auto-Evolve Parametric Wheel (15-Agent Zero-Regression)
 
 on:
   workflow_dispatch:
     inputs:
-      max_iterations:
-        description: "Kitne auto-improvement rounds chalane hain"
+      part_code:
+        description: "HF Vault Catalog Code (e.g. WHL-001, WHL-002)"
         required: true
-        default: "5"
+        default: "WHL-001"
+        type: string
+      max_iterations:
+        description: "Kitne 15-Agent evolution rounds chalane hain"
+        required: true
+        default: "3"
         type: choice
         options:
           - "1"
           - "3"
           - "5"
           - "8"
-          - "12"
       tex_size:
         description: "PBR Texture Resolution (2048 fast, 4096 ultra)"
         required: true
@@ -23,7 +27,12 @@ on:
           - "2048"
           - "4096"
       start_from_evolved:
-        description: "Pichli baar ke best auto-evolved champion se aage badhna hai?"
+        description: "Pichle auto-evolved champion se aage badhna hai?"
+        required: false
+        default: true
+        type: boolean
+      upload_to_hf_vault:
+        description: "Winning Champion ko Hugging Face Dataset Vault (apex-forge-vault) mein auto-save karo?"
         required: false
         default: true
         type: boolean
@@ -36,7 +45,7 @@ permissions:
   contents: write
 
 jobs:
-  evolve-wheel:
+  evolve-wheel-15-agents:
     runs-on: ubuntu-latest
     timeout-minutes: 90
 
@@ -46,13 +55,14 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Load Previous Champion (if auto-evolved-wheel branch exists)
+      - name: Load Previous Champion & Memory (if auto-evolved-wheel branch exists)
         if: ${{ inputs.start_from_evolved }}
         run: |
           if git ls-remote --exit-code --heads origin auto-evolved-wheel >/dev/null 2>&1; then
             git fetch origin auto-evolved-wheel
             git checkout origin/auto-evolved-wheel -- parts/wheel_design.py || true
-            echo "Loaded previous champion parts/wheel_design.py from auto-evolved-wheel branch."
+            git checkout origin/auto-evolved-wheel -- memory/defect_registry.jsonl || true
+            echo "Loaded previous Champion & defect memory from auto-evolved-wheel branch."
           else
             echo "No previous evolved branch yet; starting from main baseline."
           fi
@@ -62,8 +72,9 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install Official Blender 4.2.0 LTS
+      - name: Install huggingface_hub & Official Blender 4.2.0 LTS
         run: |
+          pip install -q --no-cache-dir huggingface_hub
           sudo apt-get update -qq
           sudo apt-get install -y -qq libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libxkbcommon0 libsm6 xz-utils
           curl -fsSL https://download.blender.org/release/Blender4.2/blender-4.2.0-linux-x64.tar.xz -o /tmp/blender.tar.xz
@@ -72,22 +83,31 @@ jobs:
           sudo ln -sf /opt/blender42/blender /usr/local/bin/blender
           blender --version
 
-      - name: Run Autonomous Self-Evolving Wheel Loop
+      - name: Run 15-Agent Autonomous Self-Evolving Wheel Factory
         env:
           GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY || secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          COHERE_API_KEY: ${{ secrets.COHERE_API_KEY }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          PART_CODE: ${{ inputs.part_code }}
           MAX_ITERS: ${{ inputs.max_iterations }}
           TEX_SIZE: ${{ inputs.tex_size }}
+          HF_VAULT: ${{ inputs.upload_to_hf_vault && 'apex-forge-vault' || '' }}
         run: |
           python -u scripts/auto_evolve_wheel.py \
             --engine parts/wheel_engine.py \
             --design parts/wheel_design.py \
+            --memory memory/defect_registry.jsonl \
             --out-dir output_champion \
+            --part-code "$PART_CODE" \
+            --hf-vault-name "$HF_VAULT" \
             --max-iterations "$MAX_ITERS" \
             --max-minutes 70 \
             --tex-size "$TEX_SIZE"
 
-      - name: Commit Winning Champion Code (Clean Working Tree, History-Preserving)
+      - name: Commit Winning Champion & Updated Defect Memory (History-Preserving)
         if: success()
         run: |
           BRANCH="auto-evolved-wheel"
@@ -96,34 +116,40 @@ jobs:
             EXISTS=1
           fi
 
-          if [ "$EXISTS" -eq 0 ] || [ -f output_champion/promoted.flag ]; then
-            git config user.name "Apex-Forge Auto-Evolver"
+          if [ "$EXISTS" -eq 0 ] || [ -f output_champion/promoted.flag ] || [ -f output_champion/memory_updated.flag ]; then
+            git config user.name "Apex-Forge 15-Agent Evolver"
             git config user.email "apex-forge-bot@users.noreply.github.com"
-            # Clean tracked file before switching branches so Run #2+ never fails checkout
-            git checkout -- parts/wheel_design.py
+            git checkout -- parts/wheel_design.py || true
+            git checkout -- memory/defect_registry.jsonl || true
             if [ "$EXISTS" -eq 1 ]; then
               git fetch origin "$BRANCH"
               git checkout -B "$BRANCH" "origin/$BRANCH"
             else
               git checkout -b "$BRANCH"
             fi
-            cp output_champion/champion_wheel_design.py parts/wheel_design.py
-            git add parts/wheel_design.py
+            mkdir -p parts memory
+            if [ "$EXISTS" -eq 0 ] || [ -f output_champion/promoted.flag ]; then
+              cp output_champion/champion_wheel_design.py parts/wheel_design.py
+            fi
+            if [ -f output_champion/defect_registry.jsonl ]; then
+              cp output_champion/defect_registry.jsonl memory/defect_registry.jsonl
+            fi
+            git add parts/wheel_design.py memory/defect_registry.jsonl
             if ! git diff --cached --quiet; then
-              git commit -m "chore(auto-evolve): promote champion wheel_design.py [skip ci]"
+              git commit -m "chore(15-agent): promote champion wheel & update defect memory [skip ci]"
               git push origin "$BRANCH"
-              echo "Promoted new Champion to branch $BRANCH."
+              echo "Promoted Champion & updated memory on branch $BRANCH."
             else
-              echo "No code delta to commit."
+              echo "No code/memory delta to commit."
             fi
           else
-            echo "Baseline remained undefeated; existing $BRANCH branch untouched."
+            echo "Baseline remained undefeated and memory unchanged; branch $BRANCH untouched."
           fi
 
-      - name: Upload Final Champion Wheel Pack (.blend, .fbx, .glb, _webp.glb + 4 Diagnostic Renders)
+      - name: Upload Champion Wheel Pack (.blend, .fbx, .glb, _webp.glb + 2x2 Contact Sheet & Renders)
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: champion-wheel-pack
+          name: champion-wheel-${{ inputs.part_code }}
           path: output_champion/
           if-no-files-found: warn

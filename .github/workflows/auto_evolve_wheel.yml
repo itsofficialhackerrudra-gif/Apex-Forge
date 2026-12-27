@@ -1,0 +1,129 @@
+name: Auto-Evolve Parametric Wheel (Zero-Regression)
+
+on:
+  workflow_dispatch:
+    inputs:
+      max_iterations:
+        description: "Kitne auto-improvement rounds chalane hain"
+        required: true
+        default: "5"
+        type: choice
+        options:
+          - "1"
+          - "3"
+          - "5"
+          - "8"
+          - "12"
+      tex_size:
+        description: "PBR Texture Resolution (2048 fast, 4096 ultra)"
+        required: true
+        default: "2048"
+        type: choice
+        options:
+          - "2048"
+          - "4096"
+      start_from_evolved:
+        description: "Pichli baar ke best auto-evolved champion se aage badhna hai?"
+        required: false
+        default: true
+        type: boolean
+
+concurrency:
+  group: auto-evolve-wheel
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  evolve-wheel:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Load Previous Champion (if auto-evolved-wheel branch exists)
+        if: ${{ inputs.start_from_evolved }}
+        run: |
+          if git ls-remote --exit-code --heads origin auto-evolved-wheel >/dev/null 2>&1; then
+            git fetch origin auto-evolved-wheel
+            git checkout origin/auto-evolved-wheel -- parts/wheel_design.py || true
+            echo "Loaded previous champion parts/wheel_design.py from auto-evolved-wheel branch."
+          else
+            echo "No previous evolved branch yet; starting from main baseline."
+          fi
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Official Blender 4.2.0 LTS
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libxkbcommon0 libsm6 xz-utils
+          curl -fsSL https://download.blender.org/release/Blender4.2/blender-4.2.0-linux-x64.tar.xz -o /tmp/blender.tar.xz
+          sudo mkdir -p /opt/blender42
+          sudo tar -xf /tmp/blender.tar.xz -C /opt/blender42 --strip-components=1
+          sudo ln -sf /opt/blender42/blender /usr/local/bin/blender
+          blender --version
+
+      - name: Run Autonomous Self-Evolving Wheel Loop
+        env:
+          GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY || secrets.GEMINI_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          MAX_ITERS: ${{ inputs.max_iterations }}
+          TEX_SIZE: ${{ inputs.tex_size }}
+        run: |
+          python -u scripts/auto_evolve_wheel.py \
+            --engine parts/wheel_engine.py \
+            --design parts/wheel_design.py \
+            --out-dir output_champion \
+            --max-iterations "$MAX_ITERS" \
+            --max-minutes 70 \
+            --tex-size "$TEX_SIZE"
+
+      - name: Commit Winning Champion Code (Clean Working Tree, History-Preserving)
+        if: success()
+        run: |
+          BRANCH="auto-evolved-wheel"
+          EXISTS=0
+          if git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null 2>&1; then
+            EXISTS=1
+          fi
+
+          if [ "$EXISTS" -eq 0 ] || [ -f output_champion/promoted.flag ]; then
+            git config user.name "Apex-Forge Auto-Evolver"
+            git config user.email "apex-forge-bot@users.noreply.github.com"
+            # Clean tracked file before switching branches so Run #2+ never fails checkout
+            git checkout -- parts/wheel_design.py
+            if [ "$EXISTS" -eq 1 ]; then
+              git fetch origin "$BRANCH"
+              git checkout -B "$BRANCH" "origin/$BRANCH"
+            else
+              git checkout -b "$BRANCH"
+            fi
+            cp output_champion/champion_wheel_design.py parts/wheel_design.py
+            git add parts/wheel_design.py
+            if ! git diff --cached --quiet; then
+              git commit -m "chore(auto-evolve): promote champion wheel_design.py [skip ci]"
+              git push origin "$BRANCH"
+              echo "Promoted new Champion to branch $BRANCH."
+            else
+              echo "No code delta to commit."
+            fi
+          else
+            echo "Baseline remained undefeated; existing $BRANCH branch untouched."
+          fi
+
+      - name: Upload Final Champion Wheel Pack (.blend, .fbx, .glb, _webp.glb + 4 Diagnostic Renders)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: champion-wheel-pack
+          path: output_champion/
+          if-no-files-found: warn

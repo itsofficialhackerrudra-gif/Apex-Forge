@@ -513,8 +513,12 @@ def _build_rim(spec: dict[str, Any], engine: dict[str, Any], ax: dict[str, float
     subd_edges = set(bm.edges)
 
     # Merge razor-sharp CNC-machined hardware (zero SubD mushrooming!)
-    _add_closed_cylinder(bm, x_hub_face - 0.0020, x_hub_face + 0.0080, 0.0, 0.0, 0.0308, 0.0322, sides=36, smooth_sides=True, bevel_caps=True)
-    _add_closed_cylinder(bm, x_hub_face - 0.0046, x_hub_face + 0.0010, 0.0, 0.0, 0.0235, 0.0265, sides=36, smooth_sides=True, bevel_caps=True)
+    r_cap_plug = r_bore + 0.0030
+    r_cap_bezel_front = r_bore + 0.0050
+    r_cap_bezel_back = r_bore + 0.0065
+    _add_closed_cylinder(bm, x_hub_face + 0.0020, x_hub_face + 0.0140, 0.0, 0.0, r_cap_plug, r_cap_plug, sides=36, smooth_sides=True, bevel_caps=False)
+    _add_closed_cylinder(bm, x_hub_face - 0.0020, x_hub_face + 0.0080, 0.0, 0.0, r_cap_bezel_front, r_cap_bezel_back, sides=36, smooth_sides=True, bevel_caps=True)
+    _add_closed_cylinder(bm, x_hub_face - 0.0046, x_hub_face + 0.0010, 0.0, 0.0, r_bore - 0.0045, r_bore - 0.0015, sides=36, smooth_sides=True, bevel_caps=True)
 
     pcd_r = 0.0565
     for k in range(5):

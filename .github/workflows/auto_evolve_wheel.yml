@@ -27,12 +27,12 @@ on:
           - "2048"
           - "4096"
       start_from_evolved:
-        description: "Pichle auto-evolved champion se aage badhna hai?"
+        description: "Pichle auto-evolved champion se aage badhna hai? (Agar main newer hai toh auto-fresh hoga)"
         required: false
         default: true
         type: boolean
       upload_to_hf_vault:
-        description: "Winning Champion ko Hugging Face Dataset Vault (apex-forge-vault) mein auto-save karo?"
+        description: "Winning Champion ko Hugging Face Dataset Vault (apex-forge-vault) mein auto-reupdate karo?"
         required: false
         default: true
         type: boolean
@@ -55,32 +55,90 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Load Previous Champion & Memory (if auto-evolved-wheel branch exists)
-        if: ${{ inputs.start_from_evolved }}
+      - name: Resolve Baseline vs Previous Evolved Champion (Smart Timestamp Sync)
+        id: load_state
+        env:
+          START_FROM_EVOLVED: ${{ inputs.start_from_evolved }}
         run: |
-          if git ls-remote --exit-code --heads origin auto-evolved-wheel >/dev/null 2>&1; then
-            git fetch origin auto-evolved-wheel
-            git checkout origin/auto-evolved-wheel -- parts/wheel_design.py || true
-            git checkout origin/auto-evolved-wheel -- memory/defect_registry.jsonl || true
-            echo "Loaded previous Champion & defect memory from auto-evolved-wheel branch."
+          set -euo pipefail
+          BRANCH="auto-evolved-wheel"
+          FORCE_SYNC=0
+
+          if [ "$START_FROM_EVOLVED" != "true" ]; then
+            echo "start_from_evolved=false -> Using fresh main baseline and forcing branch sync."
+            FORCE_SYNC=1
+          elif git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null 2>&1; then
+            git fetch origin "$BRANCH"
+
+            MAIN_DES_TS=$(git log -1 --format=%ct HEAD -- parts/wheel_design.py 2>/dev/null || echo 0)
+            EVO_DES_TS=$(git log -1 --format=%ct "origin/$BRANCH" -- parts/wheel_design.py 2>/dev/null || echo 0)
+            MAIN_DES_TS="${MAIN_DES_TS:-0}"
+            EVO_DES_TS="${EVO_DES_TS:-0}"
+
+            if [ "$MAIN_DES_TS" -gt "$EVO_DES_TS" ]; then
+              echo "main parts/wheel_design.py ($MAIN_DES_TS) is NEWER than $BRANCH ($EVO_DES_TS) -> Using fresh main baseline."
+              FORCE_SYNC=1
+            else
+              git restore --source="origin/$BRANCH" --worktree -- parts/wheel_design.py || true
+              echo "Loaded newer evolved Champion from origin/$BRANCH (ts=$EVO_DES_TS)."
+            fi
+
+            MAIN_MEM_TS=$(git log -1 --format=%ct HEAD -- memory/defect_registry.jsonl 2>/dev/null || echo 0)
+            EVO_MEM_TS=$(git log -1 --format=%ct "origin/$BRANCH" -- memory/defect_registry.jsonl 2>/dev/null || echo 0)
+            MAIN_MEM_TS="${MAIN_MEM_TS:-0}"
+            EVO_MEM_TS="${EVO_MEM_TS:-0}"
+
+            if [ "$EVO_MEM_TS" -gt "$MAIN_MEM_TS" ]; then
+              git restore --source="origin/$BRANCH" --worktree -- memory/defect_registry.jsonl || true
+              echo "Loaded newer defect memory from origin/$BRANCH (ts=$EVO_MEM_TS)."
+            else
+              echo "Keeping main memory/defect_registry.jsonl (ts=$MAIN_MEM_TS >= $EVO_MEM_TS)."
+            fi
           else
-            echo "No previous evolved branch yet; starting from main baseline."
+            echo "Branch $BRANCH does not exist yet -> Starting from main baseline."
+            FORCE_SYNC=1
           fi
+
+          echo "force_sync=$FORCE_SYNC" >> "$GITHUB_OUTPUT"
 
       - name: Setup Python 3.11
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
+      - name: Preflight Syntax Check (All Python Files)
+        run: |
+          set -euo pipefail
+          python -m py_compile \
+            parts/wheel_engine.py \
+            parts/wheel_design.py \
+            scripts/agent_council_15.py \
+            scripts/auto_evolve_wheel.py
+          echo "Preflight Python syntax check PASSED."
+
+      - name: Cache Official Blender 4.2.0 LTS
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/apex-blender-4.2.0
+          key: blender-4.2.0-linux-x64-v1
+
       - name: Install huggingface_hub & Official Blender 4.2.0 LTS
         run: |
+          set -euo pipefail
           pip install -q --no-cache-dir huggingface_hub
           sudo apt-get update -qq
           sudo apt-get install -y -qq libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libxkbcommon0 libsm6 xz-utils
-          curl -fsSL https://download.blender.org/release/Blender4.2/blender-4.2.0-linux-x64.tar.xz -o /tmp/blender.tar.xz
-          sudo mkdir -p /opt/blender42
-          sudo tar -xf /tmp/blender.tar.xz -C /opt/blender42 --strip-components=1
-          sudo ln -sf /opt/blender42/blender /usr/local/bin/blender
+
+          BLENDER_DIR="$HOME/.cache/apex-blender-4.2.0"
+          if [ ! -x "$BLENDER_DIR/blender" ]; then
+            mkdir -p "$BLENDER_DIR"
+            curl -fsSL --retry 3 --retry-delay 5 \
+              https://download.blender.org/release/Blender4.2/blender-4.2.0-linux-x64.tar.xz \
+              -o /tmp/blender.tar.xz
+            tar -xf /tmp/blender.tar.xz -C "$BLENDER_DIR" --strip-components=1
+            rm -f /tmp/blender.tar.xz
+          fi
+          sudo ln -sf "$BLENDER_DIR/blender" /usr/local/bin/blender
           blender --version
 
       - name: Run 15-Agent Autonomous Self-Evolving Wheel Factory
@@ -96,12 +154,15 @@ jobs:
           TEX_SIZE: ${{ inputs.tex_size }}
           HF_VAULT: ${{ inputs.upload_to_hf_vault && 'apex-forge-vault' || '' }}
         run: |
+          set -euo pipefail
+          SAFE_CODE=$(printf '%s' "$PART_CODE" | tr -cd 'A-Za-z0-9_-')
+          SAFE_CODE="${SAFE_CODE:-WHL-001}"
           python -u scripts/auto_evolve_wheel.py \
             --engine parts/wheel_engine.py \
             --design parts/wheel_design.py \
             --memory memory/defect_registry.jsonl \
             --out-dir output_champion \
-            --part-code "$PART_CODE" \
+            --part-code "$SAFE_CODE" \
             --hf-vault-name "$HF_VAULT" \
             --max-iterations "$MAX_ITERS" \
             --max-minutes 70 \
@@ -109,18 +170,20 @@ jobs:
 
       - name: Commit Winning Champion & Updated Defect Memory (History-Preserving)
         if: success()
+        env:
+          FORCE_SYNC: ${{ steps.load_state.outputs.force_sync }}
         run: |
+          set -euo pipefail
           BRANCH="auto-evolved-wheel"
           EXISTS=0
           if git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null 2>&1; then
             EXISTS=1
           fi
 
-          if [ "$EXISTS" -eq 0 ] || [ -f output_champion/promoted.flag ] || [ -f output_champion/memory_updated.flag ]; then
+          if [ "$EXISTS" -eq 0 ] || [ "${FORCE_SYNC:-0}" = "1" ] || [ -f output_champion/promoted.flag ] || [ -f output_champion/memory_updated.flag ]; then
             git config user.name "Apex-Forge 15-Agent Evolver"
             git config user.email "apex-forge-bot@users.noreply.github.com"
-            git checkout -- parts/wheel_design.py || true
-            git checkout -- memory/defect_registry.jsonl || true
+            git reset --hard HEAD
             if [ "$EXISTS" -eq 1 ]; then
               git fetch origin "$BRANCH"
               git checkout -B "$BRANCH" "origin/$BRANCH"
@@ -128,7 +191,7 @@ jobs:
               git checkout -b "$BRANCH"
             fi
             mkdir -p parts memory
-            if [ "$EXISTS" -eq 0 ] || [ -f output_champion/promoted.flag ]; then
+            if [ "$EXISTS" -eq 0 ] || [ "${FORCE_SYNC:-0}" = "1" ] || [ -f output_champion/promoted.flag ]; then
               cp output_champion/champion_wheel_design.py parts/wheel_design.py
             fi
             if [ -f output_champion/defect_registry.jsonl ]; then
@@ -152,4 +215,5 @@ jobs:
         with:
           name: champion-wheel-${{ inputs.part_code }}
           path: output_champion/
+          retention-days: 14
           if-no-files-found: warn

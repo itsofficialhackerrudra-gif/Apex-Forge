@@ -1,16 +1,15 @@
 #!/usr/bin/env python3
-"""Apex-Forge Locked Wheel Engine (Blender 4.2.0 LTS) — Production v6.2 (GT7/Forza Hero PBR + Wireframe).
+"""Apex-Forge Locked Wheel Engine (Blender 4.2.0 LTS) — Production v6.3 Final Showcase Edition.
 
-Upgrades from v6.1:
-  - Added 2 new packed PBR materials (8 total):
-      * `Center_Cap_Carbon`: dark 2x2 diagonal twill carbon-fiber weave with clearcoat for center cap.
-      * `Rotor_Hat`: matte dark anodized aluminum (`Metallic=0.52`, `Roughness=0.50`) eliminating
-        straight-back silver glare on the 2-piece rotor bell hat.
-  - Doubled `Brake_Rotor` texture resolution to `min(tex_size, 2048)` with crisp beveled hole rims &
-    deep chamfer shadows (`normal_strength=1.15`).
-  - Added Layer-0 multi-material verification for `Rim_Alloy` (>=2 slots), `Brake_Rotor` (>=2 slots),
-    and `Brake_Caliper` (>=3 slots).
-  - Added clean 1024x1024 marketplace clay+wireframe listing render (`06_marketplace_wireframe.png`).
+Upgrades from v6.2:
+  - Added 9th packed PBR material `Machined_Silver` (diamond-cut CNC aluminum: albedo 0.82,
+    Metallic=0.95, Roughness=0.15) for high-contrast center emblem, bezel ring, lug heads, valve
+    stem, and floating rotor bobbins.
+  - Upgraded `Brake_Hardware` to bright CNC stainless titanium (`[0.54, 0.56, 0.60]`, Metallic=0.90)
+    so caliper bridge bolts, guide pins, crossover pipe, and AN-3 banjo fitting pop cleanly.
+  - Boosted 2048px `Brake_Rotor` chamfer glint & normal depth (`normal_strength=1.40`) for crisp
+    machined depth on cross-drilled holes and J-hook slots at 3/4 angles.
+  - Layer-0 audit enforces >=3 active material slots on Rim_Alloy, Brake_Rotor, and Brake_Caliper.
 """
 
 from __future__ import annotations
@@ -360,7 +359,7 @@ def make_pbr_image_material(
 
 def make_lightweight_fuzz_materials() -> dict[str, bpy.types.Material]:
     mats: dict[str, bpy.types.Material] = {}
-    for pname in (*REQUIRED_PARTS, "Brake_Hardware", "Brake_Pad_Friction", "Center_Cap_Carbon", "Rotor_Hat"):
+    for pname in (*REQUIRED_PARTS, "Brake_Hardware", "Brake_Pad_Friction", "Center_Cap_Carbon", "Rotor_Hat", "Machined_Silver"):
         mat = bpy.data.materials.new(name=f"Fuzz_{pname}")
         mat.use_nodes = True
         bsdf = mat.node_tree.nodes.get("Principled BSDF")
@@ -468,8 +467,8 @@ def synthesize_wheel_materials(
 
     # 2) Forged Liquid Satin Gunmetal Alloy Rim (isotropic micro-flake, zero scanlines)
     s = min(tex_size, 1024)
-    rim_rgb = np.array(style_cfg.get("rim_color_rgb", [0.38, 0.40, 0.44]), dtype=np.float32)
-    rim_rough = float(style_cfg.get("rim_roughness", 0.22))
+    rim_rgb = np.array(style_cfg.get("rim_color_rgb", [0.40, 0.42, 0.46]), dtype=np.float32)
+    rim_rough = float(style_cfg.get("rim_roughness", 0.20))
     rim_metal = float(style_cfg.get("rim_metallic", 0.92))
     flake = rng.normal(0.0, 0.010, size=(s, s)).astype(np.float32)
     sparkle = (rng.random((s, s)) > 0.96).astype(np.float32) * 0.028
@@ -498,7 +497,6 @@ def synthesize_wheel_materials(
     iy = np.floor(cf_v * cells).astype(np.int32)
     fx = (cf_u * cells) - ix
     fy = (cf_v * cells) - iy
-    # Classic 2x2 diagonal twill weave pattern
     twill_warp = (((ix + iy) % 4) < 2).astype(np.float32)
     warp_arch = np.sin(np.pi * fx) * twill_warp
     weft_arch = np.sin(np.pi * fy) * (1.0 - twill_warp)
@@ -520,7 +518,27 @@ def synthesize_wheel_materials(
         coat_roughness=0.10,
     )
 
-    # 3) High-Def 2048px Cast-Iron Brake Rotor Disc (Chamfered Cross-Drilled Holes & Curved J-Hook Slots)
+    # 2c) Diamond-Cut Bright CNC Machined Silver (Center Emblem, Bezel Ring, Lug Heads, Valve Stem & Rotor Bobbins)
+    hs = 512
+    sil_grain = rng.normal(0.0, 0.008, size=(hs, hs)).astype(np.float32)
+    sil_base = np.array([0.80, 0.82, 0.85], dtype=np.float32)
+    sil_alb = np.clip(sil_base[None, None, :] + sil_grain[:, :, None], 0.65, 0.94)
+    sil_r = np.clip(0.15 + sil_grain * 1.2, 0.09, 0.24)
+    sil_rgh = np.repeat(sil_r[:, :, None], 3, axis=-1)
+    sil_nrm = _height_to_normal(sil_grain, strength=0.45, wrap_u=True)
+
+    silver_mat = make_pbr_image_material(
+        "Mat_Machined_Silver",
+        _save_np_image("Silver_Albedo", sil_alb, tex_dir / "silver_albedo.png", non_color=False),
+        _save_np_image("Silver_Roughness", sil_rgh, tex_dir / "silver_roughness.png", non_color=True),
+        metallic_val=0.95,
+        normal_img=_save_np_image("Silver_Normal", sil_nrm, tex_dir / "silver_normal.png", non_color=True),
+        normal_strength=0.22,
+        coat_weight=0.15,
+        coat_roughness=0.10,
+    )
+
+    # 3) High-Def 2048px Cast-Iron Brake Rotor Disc (Deep Chamfered Cross-Drilled Holes & Curved J-Hook Slots)
     rs = min(tex_size, 2048)
     lin = np.linspace(-1.0, 1.0, rs, dtype=np.float32)
     yy, xx = np.meshgrid(lin, lin, indexing="ij")
@@ -539,30 +557,29 @@ def synthesize_wheel_materials(
             ha = base_a + j * 0.085
             dist = np.sqrt((xx - hr * math.cos(ha)) ** 2 + (yy - hr * math.sin(ha)) ** 2)
             holes = np.maximum(holes, 1.0 - _smoothstep(r_hole - aa, r_hole + aa, dist))
-            chamfer = np.maximum(chamfer, 1.0 - _smoothstep(r_hole, r_hole + 4.5 * aa, dist))
+            chamfer = np.maximum(chamfer, 1.0 - _smoothstep(r_hole, r_hole + 5.2 * aa, dist))
 
     slot_period = (2.0 * math.pi) / 6.0
     slot_phase = np.mod(ang - rr * 1.12 + math.pi, slot_period)
     slot_dist = np.minimum(slot_phase, slot_period - slot_phase) * np.maximum(rr, 0.1)
     r_win = _smoothstep(0.59, 0.61, rr) * (1.0 - _smoothstep(0.92, 0.94, rr))
     slots = (1.0 - _smoothstep(0.0082 - aa, 0.0082 + aa, slot_dist)) * r_win
-    slot_cham = (1.0 - _smoothstep(0.0082, 0.0082 + 4.0 * aa, slot_dist)) * r_win
+    slot_cham = (1.0 - _smoothstep(0.0082, 0.0082 + 4.8 * aa, slot_dist)) * r_win
 
     cuts = np.clip(holes + slots * 0.92, 0.0, 1.0) * disc_mask
     bevels = np.clip(chamfer + slot_cham * 0.85, 0.0, 1.0) * disc_mask
-    # Bevel ring highlight + deep dark hole interior gives convincing 3D machined depth at 3/4 angles!
-    rotor_h = np.clip(0.90 + 0.025 * grooves * disc_mask - bevels * 0.32 - cuts * 0.58, 0.0, 1.0)
+    rotor_h = np.clip(0.92 + 0.025 * grooves * disc_mask - bevels * 0.34 - cuts * 0.58, 0.0, 1.0)
 
     rotor_alb = np.zeros((rs, rs, 3), dtype=np.float32)
-    cham_glint = np.clip(bevels - cuts, 0.0, 1.0) * 0.08
-    iron_v = np.clip(0.46 + 0.025 * grooves + cham_glint - cuts * 0.44, 0.015, 0.68)
+    cham_glint = np.clip(bevels - cuts, 0.0, 1.0) * 0.11
+    iron_v = np.clip(0.46 + 0.025 * grooves + cham_glint - cuts * 0.445, 0.012, 0.70)
     rotor_alb[:, :, 0] = iron_v
     rotor_alb[:, :, 1] = iron_v * 0.98
     rotor_alb[:, :, 2] = iron_v * 0.96
 
-    r_rot = np.clip(0.25 + 0.05 * (1.0 - grooves) - cham_glint * 0.6 + cuts * 0.65, 0.16, 0.94)
+    r_rot = np.clip(0.25 + 0.05 * (1.0 - grooves) - cham_glint * 0.65 + cuts * 0.66, 0.15, 0.95)
     rotor_rgh = np.repeat(r_rot[:, :, None], 3, axis=-1)
-    rotor_nrm = _height_to_normal(rotor_h, strength=2.6, wrap_u=False)
+    rotor_nrm = _height_to_normal(rotor_h, strength=2.9, wrap_u=False)
 
     rotor_mat = make_pbr_image_material(
         "Mat_Brake_Rotor",
@@ -570,12 +587,11 @@ def synthesize_wheel_materials(
         _save_np_image("Rotor_Roughness", rotor_rgh, tex_dir / "rotor_roughness.png", non_color=True),
         metallic_val=0.90,
         normal_img=_save_np_image("Rotor_Normal", rotor_nrm, tex_dir / "rotor_normal.png", non_color=True),
-        normal_strength=1.15,
+        normal_strength=1.40,
         coat_weight=0.0,
     )
 
-    # 3b) Matte Dark Anodized Aluminum Bell Hat (Slot 1 on Brake_Rotor -> ZERO back-view white glare!)
-    hs = 512
+    # 3b) Matte Dark Anodized Aluminum Bell Hat (Slot 1 on Brake_Rotor -> ZERO back-view glare!)
     hat_grain = rng.normal(0.0, 0.010, size=(hs, hs)).astype(np.float32)
     hat_base = np.array([0.11, 0.115, 0.125], dtype=np.float32)
     hat_alb = np.clip(hat_base[None, None, :] + hat_grain[:, :, None], 0.06, 0.22)
@@ -614,21 +630,21 @@ def synthesize_wheel_materials(
         coat_roughness=0.14,
     )
 
-    # 5) Gunmetal Machined Steel Brake Hardware
-    hw_grain = rng.normal(0.0, 0.012, size=(hs, hs)).astype(np.float32)
-    hw_base = np.array([0.32, 0.34, 0.37], dtype=np.float32)
-    hw_alb = np.clip(hw_base[None, None, :] + hw_grain[:, :, None], 0.10, 0.68)
-    r_hw = np.clip(0.30 + hw_grain * 1.5, 0.20, 0.48)
+    # 5) Bright CNC Stainless Titanium Brake Hardware (bridge bolts, guide pins, crossover pipe, AN-3 banjo & plates)
+    hw_grain = rng.normal(0.0, 0.011, size=(hs, hs)).astype(np.float32)
+    hw_base = np.array([0.54, 0.56, 0.60], dtype=np.float32)
+    hw_alb = np.clip(hw_base[None, None, :] + hw_grain[:, :, None], 0.35, 0.78)
+    r_hw = np.clip(0.24 + hw_grain * 1.4, 0.16, 0.38)
     hw_rgh = np.repeat(r_hw[:, :, None], 3, axis=-1)
-    hw_nrm = _height_to_normal(hw_grain, strength=0.8, wrap_u=True)
+    hw_nrm = _height_to_normal(hw_grain, strength=0.65, wrap_u=True)
 
     hw_mat = make_pbr_image_material(
         "Mat_Brake_Hardware",
         _save_np_image("Hardware_Albedo", hw_alb, tex_dir / "hardware_albedo.png", non_color=False),
         _save_np_image("Hardware_Roughness", hw_rgh, tex_dir / "hardware_roughness.png", non_color=True),
-        metallic_val=0.88,
+        metallic_val=0.90,
         normal_img=_save_np_image("Hardware_Normal", hw_nrm, tex_dir / "hardware_normal.png", non_color=True),
-        normal_strength=0.35,
+        normal_strength=0.30,
         coat_weight=0.0,
     )
 
@@ -659,6 +675,7 @@ def synthesize_wheel_materials(
         "Tire_Rubber": tire_mat,
         "Rim_Alloy": rim_mat,
         "Center_Cap_Carbon": cap_carbon_mat,
+        "Machined_Silver": silver_mat,
         "Brake_Rotor": rotor_mat,
         "Rotor_Hat": rotor_hat_mat,
         "Brake_Caliper": cal_mat,
@@ -741,12 +758,12 @@ def run_math_and_physics_audit(spec: dict[str, Any]) -> dict[str, Any]:
                 deduct(20, "CALIPER_SINGLE_MATERIAL_BUG", f"Brake_Caliper only uses material slots {used_slots} (expected 3)")
         elif pname == "Brake_Rotor":
             checks["rotor_active_material_slots"] = used_slots
-            if len(used_slots) < 2:
-                deduct(12, "ROTOR_SINGLE_MATERIAL_BUG", f"Brake_Rotor only uses material slots {used_slots} (expected 2: disc + hat)")
+            if len(used_slots) < 3:
+                deduct(12, "ROTOR_MATERIAL_SLOT_BUG", f"Brake_Rotor only uses material slots {used_slots} (expected 3: disc, hat, bobbins)")
         elif pname == "Rim_Alloy":
             checks["rim_active_material_slots"] = used_slots
-            if len(used_slots) < 2:
-                deduct(10, "RIM_CAP_SINGLE_MATERIAL_BUG", f"Rim_Alloy only uses material slots {used_slots} (expected 2: alloy + carbon cap)")
+            if len(used_slots) < 3:
+                deduct(10, "RIM_MATERIAL_SLOT_BUG", f"Rim_Alloy only uses material slots {used_slots} (expected 3: alloy, carbon, silver)")
 
         for slot in obj.material_slots:
             mat = slot.material

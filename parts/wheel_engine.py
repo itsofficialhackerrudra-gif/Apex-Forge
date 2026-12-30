@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
-"""Apex-Forge Locked Wheel Engine (Blender 4.2.0 LTS) — Production v6.3 Final Showcase Edition.
+"""Apex-Forge Locked Wheel Engine (Blender 4.2.0 LTS) — Production v6.4.1 Multi-LOD Edition.
 
-Upgrades from v6.2:
-  - Added 9th packed PBR material `Machined_Silver` (diamond-cut CNC aluminum: albedo 0.82,
-    Metallic=0.95, Roughness=0.15) for high-contrast center emblem, bezel ring, lug heads, valve
-    stem, and floating rotor bobbins.
-  - Upgraded `Brake_Hardware` to bright CNC stainless titanium (`[0.54, 0.56, 0.60]`, Metallic=0.90)
-    so caliper bridge bolts, guide pins, crossover pipe, and AN-3 banjo fitting pop cleanly.
-  - Boosted 2048px `Brake_Rotor` chamfer glint & normal depth (`normal_strength=1.40`) for crisp
-    machined depth on cross-drilled holes and J-hook slots at 3/4 angles.
-  - Layer-0 audit enforces >=3 active material slots on Rim_Alloy, Brake_Rotor, and Brake_Caliper.
+Upgrades from v6.3:
+  - Parametric Multi-LOD support (`--lods LOD0,LOD1,LOD2`, default all 3 when design defines `LOD_PRESETS`).
+  - `build_revolved_mesh()` accepts optional `v_coords_override` so LOD2 tires inherit exact LOD0 UV V
+    coordinates (0.0 mm sidewall text & tread-channel drift on shared PBR textures).
+  - Synthesizes PBR textures ONCE on LOD0 and reloads the exact packed PNGs via
+    `load_wheel_materials_from_disk()` for LOD1, LOD2, and combined All-LODs `.blend` (saves RAM & time).
+  - Runs full BVHTree collision, manifold, ETRTO, material-slot, and per-LOD polycount ceiling audits
+    across all requested LODs and sizes (17", 19", 21").
+  - Exports standalone `lods/LOD1_GameReady/` and `lods/LOD2_Mobile/` packs (`.fbx`, `.glb`, `_webp.glb`
+    with zero duplicate `.blend` bloat), renders fast visual verification previews (`lod_preview_LOD1.png`,
+    `lod_preview_LOD2.png`), and builds a clean `lods/champion_wheel_all_lods.blend` with 3 collections
+    (`LOD0_Hero` visible; `LOD1_GameReady` and `LOD2_Mobile` hidden in viewport/render to avoid Z-fighting).
+  - Preserves 100% of v6.3 root outputs (`champion_wheel.{blend,fbx,glb,_webp.glb}`, `textures/`,
+    `renders/`, `wheel_audit.json`).
 """
 
 from __future__ import annotations
@@ -175,7 +180,7 @@ def _render_sidewall_text_mask(w: int, h: int, outboard_text: str, inboard_text:
 
 def parse_args() -> argparse.Namespace:
     argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
-    p = argparse.ArgumentParser(description="Build, multi-size fuzz, audit, render, and export parametric wheel.")
+    p = argparse.ArgumentParser(description="Build, multi-size fuzz, multi-LOD audit, render, and export parametric wheel.")
     p.add_argument("--design", type=Path, required=True)
     p.add_argument("--out-dir", type=Path, required=True)
     p.add_argument("--hero-size", default="19", choices=("17", "19", "21"))
@@ -184,6 +189,11 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--render-res", type=int, default=768)
     p.add_argument("--render-samples", type=int, default=28)
     p.add_argument("--skip-renders", action="store_true")
+    p.add_argument(
+        "--lods",
+        default="LOD0,LOD1,LOD2",
+        help="Comma-separated LODs to generate & audit (e.g. 'LOD0,LOD1,LOD2' or 'LOD0').",
+    )
     return p.parse_args(argv)
 
 
@@ -194,24 +204,46 @@ def reset_scene() -> None:
     scene.unit_settings.scale_length = 1.0
 
 
-def attach_functional_rig() -> None:
-    spin_pivot = bpy.data.objects.new("Wheel_Spin_Pivot", None)
+def _move_object_to_collection(obj: bpy.types.Object, target_col: bpy.types.Collection) -> None:
+    if target_col not in obj.users_collection:
+        target_col.objects.link(obj)
+    for col in list(obj.users_collection):
+        if col != target_col:
+            col.objects.unlink(obj)
+
+
+def attach_functional_rig(
+    target_col: bpy.types.Collection | None = None,
+    name_suffix: str = "",
+) -> tuple[bpy.types.Object, bpy.types.Object]:
+    spin_pivot = bpy.data.objects.new(f"Wheel_Spin_Pivot{name_suffix}", None)
     spin_pivot.empty_display_type = "ARROWS"
     spin_pivot.empty_display_size = 0.12
     bpy.context.scene.collection.objects.link(spin_pivot)
 
-    brake_static = bpy.data.objects.new("Brake_Static_Assembly", None)
+    brake_static = bpy.data.objects.new(f"Brake_Static_Assembly{name_suffix}", None)
     brake_static.empty_display_type = "PLAIN_AXES"
     brake_static.empty_display_size = 0.10
     bpy.context.scene.collection.objects.link(brake_static)
 
     for pname in ("Tire_Rubber", "Rim_Alloy", "Brake_Rotor"):
-        obj = bpy.data.objects.get(pname)
+        obj = bpy.data.objects.get(f"{pname}{name_suffix}")
         if obj:
             obj.parent = spin_pivot
-    cal = bpy.data.objects.get("Brake_Caliper")
+            if target_col is not None:
+                _move_object_to_collection(obj, target_col)
+
+    cal = bpy.data.objects.get(f"Brake_Caliper{name_suffix}")
     if cal:
         cal.parent = brake_static
+        if target_col is not None:
+            _move_object_to_collection(cal, target_col)
+
+    if target_col is not None:
+        _move_object_to_collection(spin_pivot, target_col)
+        _move_object_to_collection(brake_static, target_col)
+
+    return spin_pivot, brake_static
 
 
 def build_revolved_mesh(
@@ -221,17 +253,25 @@ def build_revolved_mesh(
     closed_profile: bool = True,
     u_tiles: float = 1.0,
     sharp_angle_deg: float = 42.0,
+    v_coords_override: list[float] | None = None,
 ) -> bpy.types.Object:
     bm = bmesh.new()
     pts = list(profile_xr)
     if closed_profile and (abs(pts[0][0] - pts[-1][0]) > 1e-6 or abs(pts[0][1] - pts[-1][1]) > 1e-6):
         pts.append(pts[0])
 
-    arc = [0.0]
-    for j in range(1, len(pts)):
-        arc.append(arc[-1] + math.hypot(pts[j][0] - pts[j - 1][0], pts[j][1] - pts[j - 1][1]))
-    total_arc = max(arc[-1], 1e-6)
-    v_coords = [a / total_arc for a in arc]
+    if v_coords_override is not None:
+        if len(v_coords_override) != len(pts):
+            raise ValueError(
+                f"v_coords_override length ({len(v_coords_override)}) != profile length ({len(pts)}) for '{name}'"
+            )
+        v_coords = list(v_coords_override)
+    else:
+        arc = [0.0]
+        for j in range(1, len(pts)):
+            arc.append(arc[-1] + math.hypot(pts[j][0] - pts[j - 1][0], pts[j][1] - pts[j - 1][1]))
+        total_arc = max(arc[-1], 1e-6)
+        v_coords = [a / total_arc for a in arc]
 
     m_unique = len(pts) - 1 if closed_profile else len(pts)
     rings: list[list[bmesh.types.BMVert]] = []
@@ -290,6 +330,17 @@ def _save_np_image(name: str, rgb: np.ndarray, out_path: Path, non_color: bool =
     img.filepath_raw = str(out_path.resolve())
     img.file_format = "PNG"
     img.save()
+    img.pack()
+    return img
+
+
+def _load_packed_image(name: str, img_path: Path, non_color: bool = False) -> bpy.types.Image:
+    if not img_path.is_file():
+        raise FileNotFoundError(f"Expected pre-synthesized PBR texture missing: {img_path}")
+    img = bpy.data.images.load(str(img_path.resolve()), check_existing=False)
+    img.name = name
+    if non_color:
+        img.colorspace_settings.name = "Non-Color"
     img.pack()
     return img
 
@@ -370,6 +421,104 @@ def make_lightweight_fuzz_materials() -> dict[str, bpy.types.Material]:
                 bsdf.inputs["Coat Weight"].default_value = 0.0
         mats[pname] = mat
     return mats
+
+
+def load_wheel_materials_from_disk(
+    tex_dir: Path,
+    style_cfg: dict[str, Any],
+) -> dict[str, bpy.types.Material]:
+    """Reload the exact packed PBR materials generated by LOD0 without re-synthesizing numpy arrays."""
+    rim_metal = float(style_cfg.get("rim_metallic", 0.92))
+    return {
+        "Tire_Rubber": make_pbr_image_material(
+            "Mat_Tire_Rubber",
+            _load_packed_image("Tire_Albedo", tex_dir / "tire_albedo.png", non_color=False),
+            _load_packed_image("Tire_Roughness", tex_dir / "tire_roughness.png", non_color=True),
+            metallic_val=0.0,
+            normal_img=_load_packed_image("Tire_Normal", tex_dir / "tire_normal.png", non_color=True),
+            normal_strength=1.58,
+            coat_weight=0.0,
+            specular_ior=0.34,
+        ),
+        "Rim_Alloy": make_pbr_image_material(
+            "Mat_Rim_Alloy",
+            _load_packed_image("Rim_Albedo", tex_dir / "rim_albedo.png", non_color=False),
+            _load_packed_image("Rim_Roughness", tex_dir / "rim_roughness.png", non_color=True),
+            metallic_val=rim_metal,
+            normal_img=_load_packed_image("Rim_Normal", tex_dir / "rim_normal.png", non_color=True),
+            normal_strength=0.25,
+            coat_weight=0.22,
+            coat_roughness=0.12,
+        ),
+        "Center_Cap_Carbon": make_pbr_image_material(
+            "Mat_Center_Cap_Carbon",
+            _load_packed_image("Carbon_Albedo", tex_dir / "carbon_albedo.png", non_color=False),
+            _load_packed_image("Carbon_Roughness", tex_dir / "carbon_roughness.png", non_color=True),
+            metallic_val=0.06,
+            normal_img=_load_packed_image("Carbon_Normal", tex_dir / "carbon_normal.png", non_color=True),
+            normal_strength=0.95,
+            coat_weight=0.45,
+            coat_roughness=0.10,
+        ),
+        "Machined_Silver": make_pbr_image_material(
+            "Mat_Machined_Silver",
+            _load_packed_image("Silver_Albedo", tex_dir / "silver_albedo.png", non_color=False),
+            _load_packed_image("Silver_Roughness", tex_dir / "silver_roughness.png", non_color=True),
+            metallic_val=0.95,
+            normal_img=_load_packed_image("Silver_Normal", tex_dir / "silver_normal.png", non_color=True),
+            normal_strength=0.22,
+            coat_weight=0.15,
+            coat_roughness=0.10,
+        ),
+        "Brake_Rotor": make_pbr_image_material(
+            "Mat_Brake_Rotor",
+            _load_packed_image("Rotor_Albedo", tex_dir / "rotor_albedo.png", non_color=False),
+            _load_packed_image("Rotor_Roughness", tex_dir / "rotor_roughness.png", non_color=True),
+            metallic_val=0.90,
+            normal_img=_load_packed_image("Rotor_Normal", tex_dir / "rotor_normal.png", non_color=True),
+            normal_strength=1.40,
+            coat_weight=0.0,
+        ),
+        "Rotor_Hat": make_pbr_image_material(
+            "Mat_Rotor_Hat",
+            _load_packed_image("RotorHat_Albedo", tex_dir / "rotor_hat_albedo.png", non_color=False),
+            _load_packed_image("RotorHat_Roughness", tex_dir / "rotor_hat_roughness.png", non_color=True),
+            metallic_val=0.52,
+            normal_img=_load_packed_image("RotorHat_Normal", tex_dir / "rotor_hat_normal.png", non_color=True),
+            normal_strength=0.35,
+            coat_weight=0.0,
+            specular_ior=0.40,
+        ),
+        "Brake_Caliper": make_pbr_image_material(
+            "Mat_Brake_Caliper",
+            _load_packed_image("Caliper_Albedo", tex_dir / "caliper_albedo.png", non_color=False),
+            _load_packed_image("Caliper_Roughness", tex_dir / "caliper_roughness.png", non_color=True),
+            metallic_val=0.30,
+            normal_img=_load_packed_image("Caliper_Normal", tex_dir / "caliper_normal.png", non_color=True),
+            normal_strength=0.22,
+            coat_weight=0.35,
+            coat_roughness=0.14,
+        ),
+        "Brake_Hardware": make_pbr_image_material(
+            "Mat_Brake_Hardware",
+            _load_packed_image("Hardware_Albedo", tex_dir / "hardware_albedo.png", non_color=False),
+            _load_packed_image("Hardware_Roughness", tex_dir / "hardware_roughness.png", non_color=True),
+            metallic_val=0.90,
+            normal_img=_load_packed_image("Hardware_Normal", tex_dir / "hardware_normal.png", non_color=True),
+            normal_strength=0.30,
+            coat_weight=0.0,
+        ),
+        "Brake_Pad_Friction": make_pbr_image_material(
+            "Mat_Brake_Pad_Friction",
+            _load_packed_image("Pad_Albedo", tex_dir / "pad_albedo.png", non_color=False),
+            _load_packed_image("Pad_Roughness", tex_dir / "pad_roughness.png", non_color=True),
+            metallic_val=0.16,
+            normal_img=_load_packed_image("Pad_Normal", tex_dir / "pad_normal.png", non_color=True),
+            normal_strength=0.80,
+            coat_weight=0.0,
+            specular_ior=0.35,
+        ),
+    }
 
 
 def synthesize_wheel_materials(
@@ -630,7 +779,7 @@ def synthesize_wheel_materials(
         coat_roughness=0.14,
     )
 
-    # 5) Bright CNC Stainless Titanium Brake Hardware (bridge bolts, guide pins, crossover pipe, AN-3 banjo & plates)
+    # 5) Bright CNC Stainless Titanium Brake Hardware
     hw_grain = rng.normal(0.0, 0.011, size=(hs, hs)).astype(np.float32)
     hw_base = np.array([0.54, 0.56, 0.60], dtype=np.float32)
     hw_alb = np.clip(hw_base[None, None, :] + hw_grain[:, :, None], 0.35, 0.78)
@@ -704,9 +853,13 @@ def _min_vert_to_bvh_distance(bm: bmesh.types.BMesh, bvh: BVHTree) -> float:
     return min_d
 
 
-def run_math_and_physics_audit(spec: dict[str, Any]) -> dict[str, Any]:
+def run_math_and_physics_audit(
+    spec: dict[str, Any],
+    max_tris: int = 65000,
+    lod_label: str = "LOD0",
+) -> dict[str, Any]:
     depsgraph = bpy.context.evaluated_depsgraph_get()
-    checks: dict[str, Any] = {"spec_label": spec["label"]}
+    checks: dict[str, Any] = {"spec_label": spec["label"], "lod": lod_label, "max_tris_cap": max_tris}
     penalties: list[dict[str, Any]] = []
     score = 100
 
@@ -845,8 +998,8 @@ def run_math_and_physics_audit(spec: dict[str, Any]) -> dict[str, Any]:
     total_tris = sum(tri_counts.values())
     checks["part_tris"] = tri_counts
     checks["total_tris"] = total_tris
-    if total_tris > 65000:
-        deduct(8, "HIGH_POLYCOUNT", f"Total tris {total_tris} > 65,000 commercial hero cap")
+    if total_tris > max_tris:
+        deduct(8, "HIGH_POLYCOUNT", f"{lod_label} total tris {total_tris} > {max_tris:,} cap")
 
     for bm in bms.values():
         bm.free()
@@ -859,14 +1012,19 @@ def _filter_rna(op: Any, kwargs: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in kwargs.items() if k in valid}
 
 
-def export_wheel_formats(out_dir: Path) -> dict[str, int]:
+def export_wheel_formats(
+    out_dir: Path,
+    file_stem: str = "champion_wheel",
+    save_blend: bool = True,
+) -> dict[str, Any]:
     out_dir.mkdir(parents=True, exist_ok=True)
-    blend_p = out_dir / "champion_wheel.blend"
-    fbx_p = out_dir / "champion_wheel.fbx"
-    glb_p = out_dir / "champion_wheel.glb"
-    webp_p = out_dir / "champion_wheel_webp.glb"
+    blend_p = out_dir / f"{file_stem}.blend"
+    fbx_p = out_dir / f"{file_stem}.fbx"
+    glb_p = out_dir / f"{file_stem}.glb"
+    webp_p = out_dir / f"{file_stem}_webp.glb"
 
-    bpy.ops.wm.save_as_mainfile(filepath=str(blend_p))
+    if save_blend:
+        bpy.ops.wm.save_as_mainfile(filepath=str(blend_p))
     bpy.ops.object.select_all(action="DESELECT")
     for pname in (*RIG_EMPTIES, *REQUIRED_PARTS):
         obj = bpy.data.objects.get(pname)
@@ -912,17 +1070,26 @@ def export_wheel_formats(out_dir: Path) -> dict[str, int]:
         )
     )
 
+    if save_blend and blend_p.stat().st_size < 4096:
+        raise RuntimeError(f"Exported {blend_p.name} is unexpectedly small ({blend_p.stat().st_size} bytes)")
+    with open(fbx_p, "rb") as fh:
+        if fh.read(18) != b"Kaydara FBX Binary":
+            raise RuntimeError(f"Exported {fbx_p.name} failed binary FBX header check!")
     for gp in (glb_p, webp_p):
         with open(gp, "rb") as fh:
             if fh.read(4) != b"glTF":
                 raise RuntimeError(f"Exported {gp.name} failed binary glTF magic header check!")
 
-    return {
-        "blend_bytes": blend_p.stat().st_size,
+    result: dict[str, Any] = {
+        "dir": str(out_dir),
+        "file_stem": file_stem,
         "fbx_bytes": fbx_p.stat().st_size,
         "glb_bytes": glb_p.stat().st_size,
         "webp_glb_bytes": webp_p.stat().st_size,
     }
+    if save_blend:
+        result["blend_bytes"] = blend_p.stat().st_size
+    return result
 
 
 def _look_at(cam: bpy.types.Object, target: Vector) -> None:
@@ -1110,7 +1277,7 @@ def render_diagnostic_pack(out_dir: Path, res: int, samples: int) -> dict[str, A
     scene.render.filepath = str(p5)
     bpy.ops.render.render(write_still=True)
 
-    # 6) Clean 1024x1024 Marketplace Wireframe Topology Render (proves clean SubD quads for buyers!)
+    # 6) Clean 1024x1024 Marketplace Wireframe Topology Render
     wire_mat = _make_temp_wireframe_material()
     saved_mats: dict[str, list[bpy.types.Material | None]] = {}
     for obj in orig_objs:
@@ -1135,6 +1302,55 @@ def render_diagnostic_pack(out_dir: Path, res: int, samples: int) -> dict[str, A
     return {"views": [str(v) for v in (*views, p5, p6)], "contact_sheet": str(sheet_jpg)}
 
 
+def render_lod_preview(out_path: Path, res: int = 512, samples: int = 16) -> str:
+    """Fast 3/4 Cycles preview for visual verification of LOD1/LOD2 (invoked strictly AFTER export)."""
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    scene = bpy.context.scene
+    scene.render.engine = "CYCLES"
+    scene.cycles.device = "CPU"
+    scene.cycles.samples = samples
+    try:
+        scene.cycles.use_denoising = True
+        scene.cycles.denoiser = "OPENIMAGEDENOISE"
+    except Exception:
+        pass
+    scene.render.resolution_x = res
+    scene.render.resolution_y = res
+    scene.render.resolution_percentage = 100
+    scene.render.image_settings.file_format = "PNG"
+
+    world = bpy.data.worlds.new("LodPreviewWorld")
+    scene.world = world
+    world.use_nodes = True
+    bg = world.node_tree.nodes.get("Background")
+    if bg:
+        bg.inputs["Color"].default_value = (0.76, 0.78, 0.82, 1.0)
+        bg.inputs["Strength"].default_value = 0.85
+
+    for name, loc, energy, size in (
+        ("LodKey", (-1.55, -1.15, 1.45), 250.0, 1.3),
+        ("LodFill", (-1.15, 1.40, 0.45), 120.0, 1.8),
+    ):
+        ldata = bpy.data.lights.new(name=name, type="AREA")
+        ldata.energy, ldata.size = energy, size
+        lobj = bpy.data.objects.new(name=name, object_data=ldata)
+        lobj.location = loc
+        _look_at(lobj, Vector((0.0, 0.0, 0.0)))
+        scene.collection.objects.link(lobj)
+
+    cam_data = bpy.data.cameras.new("LodCam")
+    cam_data.lens = 65.0
+    cam = bpy.data.objects.new("LodCam", cam_data)
+    cam.location = Vector((-1.18, -0.96, 0.42))
+    _look_at(cam, Vector((0.0, 0.0, 0.0)))
+    scene.collection.objects.link(cam)
+    scene.camera = cam
+
+    scene.render.filepath = str(out_path)
+    bpy.ops.render.render(write_still=True)
+    return str(out_path)
+
+
 def load_design_module(path: Path) -> Any:
     spec = importlib.util.spec_from_file_location("wheel_design_mod", str(path.resolve()))
     if spec is None or spec.loader is None:
@@ -1146,51 +1362,175 @@ def load_design_module(path: Path) -> Any:
     return mod
 
 
+def _invoke_design_build(
+    design_mod: Any,
+    spec: dict[str, Any],
+    engine_ctx: dict[str, Any],
+    lod: str = "LOD0",
+    name_suffix: str = "",
+) -> None:
+    if hasattr(design_mod, "LOD_PRESETS"):
+        design_mod.build_wheel_assembly(spec, engine_ctx, lod=lod, name_suffix=name_suffix)
+    else:
+        design_mod.build_wheel_assembly(spec, engine_ctx)
+
+
+def _resolve_requested_lods(args_lods: str, design_mod: Any) -> list[str]:
+    if not hasattr(design_mod, "LOD_PRESETS"):
+        return ["LOD0"]
+    presets = design_mod.LOD_PRESETS
+    raw = [tok.strip().upper() for tok in args_lods.split(",") if tok.strip()]
+    ordered: list[str] = []
+    if "LOD0" not in raw:
+        ordered.append("LOD0")
+    for tok in raw:
+        if tok not in presets:
+            raise ValueError(f"Unknown LOD '{tok}' in --lods. Valid: {tuple(presets.keys())}")
+        if tok not in ordered:
+            ordered.append(tok)
+    return ordered
+
+
+def _export_combined_all_lods_blend(
+    design_mod: Any,
+    hero_spec: dict[str, Any],
+    tex_dir: Path,
+    style_cfg: dict[str, Any],
+    lod_list: list[str],
+    out_path: Path,
+) -> dict[str, Any]:
+    """Build a single clean .blend with LOD0_Hero, LOD1_GameReady, and LOD2_Mobile collections."""
+    reset_scene()
+    materials = load_wheel_materials_from_disk(tex_dir, style_cfg)
+    engine_ctx = {"build_revolved_mesh": build_revolved_mesh, "materials": materials}
+
+    for lod in lod_list:
+        preset = design_mod.LOD_PRESETS[lod]
+        col = bpy.data.collections.new(str(preset["label"]))
+        bpy.context.scene.collection.children.link(col)
+        suffix = f"_{lod}"
+        _invoke_design_build(design_mod, hero_spec, engine_ctx, lod=lod, name_suffix=suffix)
+        attach_functional_rig(target_col=col, name_suffix=suffix)
+        if lod != "LOD0":
+            col.hide_viewport = True
+            col.hide_render = True
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    bpy.ops.wm.save_as_mainfile(filepath=str(out_path))
+    if out_path.stat().st_size < 4096:
+        raise RuntimeError(f"Combined all-LODs blend unexpectedly small: {out_path}")
+    return {
+        "path": str(out_path),
+        "bytes": out_path.stat().st_size,
+        "collections": [design_mod.LOD_PRESETS[l]["label"] for l in lod_list],
+    }
+
+
 def main() -> int:
     args = parse_args()
     args.out_dir = args.out_dir.resolve()
     args.design = args.design.resolve()
     design_mod = load_design_module(args.design)
     style_cfg = getattr(design_mod, "DESIGN_PARAMS", {})
-
-    fuzz_audits: dict[str, dict[str, Any]] = {}
-    if args.fuzz_all_sizes:
-        for sz in ("17", "21"):
-            if sz == args.hero_size:
-                continue
-            reset_scene()
-            mats_fuzz = make_lightweight_fuzz_materials()
-            design_mod.build_wheel_assembly(ETRTO_PROFILES[sz], {"build_revolved_mesh": build_revolved_mesh, "materials": mats_fuzz})
-            attach_functional_rig()
-            fuzz_audits[sz] = run_math_and_physics_audit(ETRTO_PROFILES[sz])
-
     hero_spec = ETRTO_PROFILES[args.hero_size]
-    reset_scene()
-    materials = synthesize_wheel_materials(args.out_dir / "textures", args.tex_size, style_cfg, hero_spec)
-    design_mod.build_wheel_assembly(hero_spec, {"build_revolved_mesh": build_revolved_mesh, "materials": materials})
-    attach_functional_rig()
-    hero_audit = run_math_and_physics_audit(hero_spec)
-    fuzz_audits[args.hero_size] = hero_audit
+    tex_dir = args.out_dir / "textures"
 
-    all_scores = {k: int(v["math_score"]) for k, v in fuzz_audits.items()}
-    min_score = min(all_scores.values())
-    combined_penalties = [{"size": sz, **pen} for sz, a in fuzz_audits.items() for pen in a["penalties"]]
+    lod_list = _resolve_requested_lods(args.lods, design_mod)
+    lod_reports: dict[str, dict[str, Any]] = {}
+    all_penalties: list[dict[str, Any]] = []
+    hero_lod0_audit: dict[str, Any] = {}
+    hero_lod0_size_scores: dict[str, int] = {}
+    hero_lod0_exports: dict[str, Any] = {}
+    render_info: dict[str, Any] = {"views": [], "contact_sheet": ""}
 
-    exports = export_wheel_formats(args.out_dir)
-    render_info = {"views": [], "contact_sheet": ""} if args.skip_renders else render_diagnostic_pack(args.out_dir, args.render_res, args.render_samples)
+    for lod in lod_list:
+        preset = design_mod.LOD_PRESETS[lod] if hasattr(design_mod, "LOD_PRESETS") else {"label": "LOD0_Hero", "target_max_tris": 65000}
+        max_tris = int(preset.get("target_max_tris", 65000))
+        lod_label = str(preset.get("label", lod))
+
+        fuzz_audits: dict[str, dict[str, Any]] = {}
+        if args.fuzz_all_sizes:
+            for sz in ("17", "21"):
+                if sz == args.hero_size:
+                    continue
+                reset_scene()
+                mats_fuzz = make_lightweight_fuzz_materials()
+                _invoke_design_build(design_mod, ETRTO_PROFILES[sz], {"build_revolved_mesh": build_revolved_mesh, "materials": mats_fuzz}, lod=lod)
+                attach_functional_rig()
+                fuzz_audits[sz] = run_math_and_physics_audit(ETRTO_PROFILES[sz], max_tris=max_tris, lod_label=lod)
+
+        reset_scene()
+        if lod == "LOD0":
+            materials = synthesize_wheel_materials(tex_dir, args.tex_size, style_cfg, hero_spec)
+        else:
+            materials = load_wheel_materials_from_disk(tex_dir, style_cfg)
+
+        _invoke_design_build(design_mod, hero_spec, {"build_revolved_mesh": build_revolved_mesh, "materials": materials}, lod=lod)
+        attach_functional_rig()
+        hero_audit = run_math_and_physics_audit(hero_spec, max_tris=max_tris, lod_label=lod)
+        fuzz_audits[args.hero_size] = hero_audit
+
+        lod_size_scores = {k: int(v["math_score"]) for k, v in fuzz_audits.items()}
+        lod_min_score = min(lod_size_scores.values())
+        lod_penalties = [{"lod": lod, "size": sz, **pen} for sz, a in fuzz_audits.items() for pen in a["penalties"]]
+        all_penalties.extend(lod_penalties)
+
+        if lod == "LOD0":
+            exports = export_wheel_formats(args.out_dir, file_stem="champion_wheel", save_blend=True)
+            if not args.skip_renders:
+                render_info = render_diagnostic_pack(args.out_dir, args.render_res, args.render_samples)
+            hero_lod0_audit = hero_audit
+            hero_lod0_size_scores = lod_size_scores
+            hero_lod0_exports = exports
+        else:
+            lod_dir = args.out_dir / "lods" / lod_label
+            exports = export_wheel_formats(lod_dir, file_stem=f"champion_wheel_{lod}", save_blend=False)
+            if not args.skip_renders:
+                lod_prev = render_lod_preview(args.out_dir / "renders" / f"lod_preview_{lod}.png")
+                render_info["views"].append(lod_prev)
+
+        lod_reports[lod] = {
+            "label": lod_label,
+            "math_score": lod_min_score,
+            "hard_pass": lod_min_score == 100,
+            "size_scores": lod_size_scores,
+            "penalties": lod_penalties,
+            "total_tris": hero_audit["checks"].get("total_tris", 0),
+            "part_tris": hero_audit["checks"].get("part_tris", {}),
+            "collisions": hero_audit["checks"].get("collisions", {}),
+            "max_tris_cap": max_tris,
+            "exports": exports,
+        }
+
+    all_lods_blend_info: dict[str, Any] = {}
+    if len(lod_list) > 1 and hasattr(design_mod, "LOD_PRESETS"):
+        all_lods_blend_info = _export_combined_all_lods_blend(
+            design_mod,
+            hero_spec,
+            tex_dir,
+            style_cfg,
+            lod_list,
+            args.out_dir / "lods" / "champion_wheel_all_lods.blend",
+        )
+
+    overall_min_score = min(int(r["math_score"]) for r in lod_reports.values())
+    lod_scores = {lod: int(r["math_score"]) for lod, r in lod_reports.items()}
 
     combined_audit = {
-        "math_score": min_score,
-        "hard_pass": min_score == 100,
-        "size_scores": all_scores,
-        "penalties": combined_penalties,
-        "checks": hero_audit["checks"],
+        "math_score": overall_min_score,
+        "hard_pass": overall_min_score == 100,
+        "size_scores": hero_lod0_size_scores,
+        "lod_scores": lod_scores,
+        "penalties": all_penalties,
+        "checks": hero_lod0_audit["checks"],
     }
     report = {
         "spec": hero_spec["label"],
         "design_params": style_cfg,
         "audit": combined_audit,
-        "exports": exports,
+        "exports": hero_lod0_exports,
+        "lods": lod_reports,
+        "all_lods_blend": all_lods_blend_info,
         "renders": render_info["views"],
         "contact_sheet": render_info["contact_sheet"],
     }

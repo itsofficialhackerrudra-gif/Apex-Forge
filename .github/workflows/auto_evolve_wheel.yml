@@ -215,8 +215,8 @@ jobs:
               --tex-size "$TEX_SIZE"
 
             if [ ! -f output_champion/lods/champion_wheel_all_lods.blend ] || \
-               [ ! -f output_champion/lods/LOD1_GameReady/champion_wheel_LOD1.glb ] || \
-               [ ! -f output_champion/lods/LOD2_Mobile/champion_wheel_LOD2.glb ]; then
+               [ ! -f output_champion/lods/LOD1_GameReady/champion_wheel_LOD1_webp.glb ] || \
+               [ ! -f output_champion/lods/LOD2_Mobile/champion_wheel_LOD2_webp.glb ]; then
               echo "Ensuring complete Multi-LOD outputs on winning champion design..."
               WIN_DESIGN="output_champion/champion_wheel_design.py"
               if [ ! -f "$WIN_DESIGN" ]; then
@@ -320,7 +320,7 @@ jobs:
               path_in_repo=f"releases/wheels/{part_code}",
               repo_id=repo_id,
               repo_type="dataset",
-              commit_message=f"release({part_code}): upload verified Multi-LOD commercial pack",
+              commit_message=f"release({part_code}): upload storage-optimized Multi-LOD commercial pack",
           )
           print(f"Uploaded output_release -> https://huggingface.co/datasets/{repo_id}/tree/main/releases/wheels/{part_code}")
           PY
@@ -354,7 +354,7 @@ jobs:
             if [ -f output_champion/defect_registry.jsonl ]; then
               cp output_champion/defect_registry.jsonl memory/defect_registry.jsonl
             fi
-            git add parts/wheel_design.py memory/defect_registry.jsonl
+            git add -f parts/wheel_design.py memory/defect_registry.jsonl
             if ! git diff --cached --quiet; then
               git commit -m "chore(15-agent): promote champion wheel & update defect memory [skip ci]"
               git push origin "$BRANCH"
@@ -366,11 +366,13 @@ jobs:
             echo "Baseline remained undefeated and memory unchanged; branch $BRANCH untouched."
           fi
 
-      - name: Upload Raw Champion Debug Pack (Always)
+      - name: Upload Compact Audit & Renders Debug Pack (Always)
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: champion-wheel-${{ steps.load_state.outputs.safe_code || 'WHL-001' }}
-          path: output_champion/
+          name: champion-audit-${{ steps.load_state.outputs.safe_code || 'WHL-001' }}
+          path: |
+            output_champion/wheel_audit.json
+            output_champion/renders/
           retention-days: 14
           if-no-files-found: warn

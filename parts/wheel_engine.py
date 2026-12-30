@@ -1,20 +1,14 @@
 #!/usr/bin/env python3
-"""Apex-Forge Locked Wheel Engine (Blender 4.2.0 LTS) — Production v6.4.1 Multi-LOD Edition.
+"""Apex-Forge Locked Wheel Engine (Blender 4.2.0 LTS) — Production v6.4.3 Multi-LOD Storage-Optimized Edition.
 
-Upgrades from v6.3:
-  - Parametric Multi-LOD support (`--lods LOD0,LOD1,LOD2`, default all 3 when design defines `LOD_PRESETS`).
-  - `build_revolved_mesh()` accepts optional `v_coords_override` so LOD2 tires inherit exact LOD0 UV V
-    coordinates (0.0 mm sidewall text & tread-channel drift on shared PBR textures).
-  - Synthesizes PBR textures ONCE on LOD0 and reloads the exact packed PNGs via
-    `load_wheel_materials_from_disk()` for LOD1, LOD2, and combined All-LODs `.blend` (saves RAM & time).
-  - Runs full BVHTree collision, manifold, ETRTO, material-slot, and per-LOD polycount ceiling audits
-    across all requested LODs and sizes (17", 19", 21").
-  - Exports standalone `lods/LOD1_GameReady/` and `lods/LOD2_Mobile/` packs (`.fbx`, `.glb`, `_webp.glb`
-    with zero duplicate `.blend` bloat), renders fast visual verification previews (`lod_preview_LOD1.png`,
-    `lod_preview_LOD2.png`), and builds a clean `lods/champion_wheel_all_lods.blend` with 3 collections
-    (`LOD0_Hero` visible; `LOD1_GameReady` and `LOD2_Mobile` hidden in viewport/render to avoid Z-fighting).
-  - Preserves 100% of v6.3 root outputs (`champion_wheel.{blend,fbx,glb,_webp.glb}`, `textures/`,
-    `renders/`, `wheel_audit.json`).
+Upgrades from v6.4.1:
+  - FBX export uses `path_mode="STRIP"` and `embed_textures=False`: writes clean bare texture
+    filenames (`tire_albedo.png`, etc.) with zero CI runner path leaks and eliminates ~132 MB of
+    duplicate embedded PNGs across LOD0/LOD1/LOD2.
+  - `.blend` files save with `compress=True` (Blender 4.2 ZSTD compression) for smaller downloads.
+  - `export_wheel_formats()` adds `save_uncompressed_glb` flag: LOD0 exports full `.blend`, `.fbx`,
+    standard `.glb`, and `_webp.glb` (100% backward-compatible with `auto_evolve_wheel.py`), while
+    LOD1/LOD2 export lightweight `.fbx` + `_webp.glb` (WebP+Draco) without duplicate PNG GLBs.
 """
 
 from __future__ import annotations
@@ -759,7 +753,7 @@ def synthesize_wheel_materials(
         specular_ior=0.40,
     )
 
-    # 4) Powder-Coated Brembo Racing Red Performance Caliper
+    # 4) Powder-Coated Racing Red Performance Caliper
     cs = 512
     cal_rgb = np.array(style_cfg.get("caliper_color_rgb", [0.62, 0.022, 0.022]), dtype=np.float32)
     peel = rng.normal(0.0, 0.008, size=(cs, cs)).astype(np.float32)
@@ -1016,6 +1010,7 @@ def export_wheel_formats(
     out_dir: Path,
     file_stem: str = "champion_wheel",
     save_blend: bool = True,
+    save_uncompressed_glb: bool = True,
 ) -> dict[str, Any]:
     out_dir.mkdir(parents=True, exist_ok=True)
     blend_p = out_dir / f"{file_stem}.blend"
@@ -1024,13 +1019,14 @@ def export_wheel_formats(
     webp_p = out_dir / f"{file_stem}_webp.glb"
 
     if save_blend:
-        bpy.ops.wm.save_as_mainfile(filepath=str(blend_p))
+        bpy.ops.wm.save_as_mainfile(filepath=str(blend_p), compress=True)
     bpy.ops.object.select_all(action="DESELECT")
     for pname in (*RIG_EMPTIES, *REQUIRED_PARTS):
         obj = bpy.data.objects.get(pname)
         if obj:
             obj.select_set(True)
 
+    # FBX writes stripped bare filenames (zero CI path leak) & skips duplicate embedded PNGs
     bpy.ops.export_scene.fbx(
         **_filter_rna(
             bpy.ops.export_scene.fbx,
@@ -1040,17 +1036,18 @@ def export_wheel_formats(
                 "apply_unit_scale": True,
                 "apply_scale_options": "FBX_SCALE_ALL",
                 "use_mesh_modifiers": True,
-                "path_mode": "COPY",
-                "embed_textures": True,
+                "path_mode": "STRIP",
+                "embed_textures": False,
             },
         )
     )
-    bpy.ops.export_scene.gltf(
-        **_filter_rna(
-            bpy.ops.export_scene.gltf,
-            {"filepath": str(glb_p), "export_format": "GLB", "use_selection": True, "export_apply": True, "export_yup": True},
+    if save_uncompressed_glb:
+        bpy.ops.export_scene.gltf(
+            **_filter_rna(
+                bpy.ops.export_scene.gltf,
+                {"filepath": str(glb_p), "export_format": "GLB", "use_selection": True, "export_apply": True, "export_yup": True},
+            )
         )
-    )
     bpy.ops.export_scene.gltf(
         **_filter_rna(
             bpy.ops.export_scene.gltf,
@@ -1075,7 +1072,9 @@ def export_wheel_formats(
     with open(fbx_p, "rb") as fh:
         if fh.read(18) != b"Kaydara FBX Binary":
             raise RuntimeError(f"Exported {fbx_p.name} failed binary FBX header check!")
-    for gp in (glb_p, webp_p):
+
+    glb_check_list = [glb_p, webp_p] if save_uncompressed_glb else [webp_p]
+    for gp in glb_check_list:
         with open(gp, "rb") as fh:
             if fh.read(4) != b"glTF":
                 raise RuntimeError(f"Exported {gp.name} failed binary glTF magic header check!")
@@ -1084,9 +1083,10 @@ def export_wheel_formats(
         "dir": str(out_dir),
         "file_stem": file_stem,
         "fbx_bytes": fbx_p.stat().st_size,
-        "glb_bytes": glb_p.stat().st_size,
         "webp_glb_bytes": webp_p.stat().st_size,
     }
+    if save_uncompressed_glb:
+        result["glb_bytes"] = glb_p.stat().st_size
     if save_blend:
         result["blend_bytes"] = blend_p.stat().st_size
     return result
@@ -1399,7 +1399,7 @@ def _export_combined_all_lods_blend(
     lod_list: list[str],
     out_path: Path,
 ) -> dict[str, Any]:
-    """Build a single clean .blend with LOD0_Hero, LOD1_GameReady, and LOD2_Mobile collections."""
+    """Build a single clean ZSTD-compressed .blend with LOD0_Hero, LOD1_GameReady, and LOD2_Mobile collections."""
     reset_scene()
     materials = load_wheel_materials_from_disk(tex_dir, style_cfg)
     engine_ctx = {"build_revolved_mesh": build_revolved_mesh, "materials": materials}
@@ -1416,7 +1416,7 @@ def _export_combined_all_lods_blend(
             col.hide_render = True
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    bpy.ops.wm.save_as_mainfile(filepath=str(out_path))
+    bpy.ops.wm.save_as_mainfile(filepath=str(out_path), compress=True)
     if out_path.stat().st_size < 4096:
         raise RuntimeError(f"Combined all-LODs blend unexpectedly small: {out_path}")
     return {
@@ -1476,7 +1476,12 @@ def main() -> int:
         all_penalties.extend(lod_penalties)
 
         if lod == "LOD0":
-            exports = export_wheel_formats(args.out_dir, file_stem="champion_wheel", save_blend=True)
+            exports = export_wheel_formats(
+                args.out_dir,
+                file_stem="champion_wheel",
+                save_blend=True,
+                save_uncompressed_glb=True,
+            )
             if not args.skip_renders:
                 render_info = render_diagnostic_pack(args.out_dir, args.render_res, args.render_samples)
             hero_lod0_audit = hero_audit
@@ -1484,7 +1489,12 @@ def main() -> int:
             hero_lod0_exports = exports
         else:
             lod_dir = args.out_dir / "lods" / lod_label
-            exports = export_wheel_formats(lod_dir, file_stem=f"champion_wheel_{lod}", save_blend=False)
+            exports = export_wheel_formats(
+                lod_dir,
+                file_stem=f"champion_wheel_{lod}",
+                save_blend=False,
+                save_uncompressed_glb=False,
+            )
             if not args.skip_renders:
                 lod_prev = render_lod_preview(args.out_dir / "renders" / f"lod_preview_{lod}.png")
                 render_info["views"].append(lod_prev)

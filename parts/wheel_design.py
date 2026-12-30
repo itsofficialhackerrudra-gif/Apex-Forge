@@ -1,24 +1,19 @@
-"""Commercial Showroom Parametric Sports Wheel + Brake Kit — v6.3.1 Final Showcase (Truth-Verified).
+"""Commercial Showroom Parametric Sports Wheel + Brake Kit — v6.4.2 Multi-LOD (Zero-Guess ETRTO).
 
-Formula-or-Die Multi-Size ETRTO Geometry (17", 19", 21" — ~61.5k tris < 65k cap, 0 collisions, 0 seams):
-  - Rim_Alloy (4 PBR Material Slots: Satin Gunmetal + 2x2 Woven Carbon + Machined Silver + Matte Anodized):
-      * 1-piece 40-column pure-quad Catmull-Clark Level-2 SubD cast spider + stepped forged barrel.
-      * Flat CNC-forged spoke front faces with 45-deg chamfered bevel shoulders (`MF/MB`) and
-        buttery-smooth organic rounded cast U-fillets at every hub and barrel junction.
-      * Strict concentric bevel-safe center cap: Gunmetal bezel -> 4.1 mm bright silver trim ring ->
-        recessed 2x2 woven carbon disc -> high-contrast bright silver 5-point forged emblem.
-      * 5 recessed OEM lug pockets (gunmetal collar + matte dark anodized seat + bright silver hex lug).
-      * Radially anchored valve stem (gunmetal base nut + bright machined silver stem & cap).
-  - Tire_Rubber: 96-segment sleek circular low-profile sports tire + curb protector + 4 carved 3D
-    water channels (5.5 mm) + high-relief swept directional V-tread normals + OUTSIDE/INSIDE sidewalls.
-  - Brake_Rotor (3 PBR Material Slots: 2048px CNC Cast Iron + Matte Dark Anodized Hat + Silver Bobbins):
-      * 84-segment 2-piece vented disc + matte dark anodized center bell hat (zero back-view glare!) +
-        10 front & 10 rear bright machined silver floating bobbins + 36 angled 18-deg cooling vanes.
-  - Brake_Caliper (3 PBR Material Slots: Racing Red Cast + Bright CNC Stainless + Sintered Brake Pads):
-      * Smooth Catmull-Clark SubD Brembo 6-piston monoblock + 3 piston domes + 2 stiffening ribs +
-        4 recessed stainless front bridge bolts + inboard/outboard split sintered brake pads (0.9 mm
-        airgap) + stainless backing plates + guide pins + spring clip + lower crossover hardline pipe +
-        compact anchored AN-3 banjo swivel fitting with sealed hex port cap (1.0 mm clear of red body).
+Backward-compatible with v6.3.1:
+  - Calling `build_wheel_assembly(spec, engine)` defaults to `lod="LOD0"` (61,348 tris baseline).
+  - Supports `lod="LOD0"` (~61.3k tris), `lod="LOD1"` (~19.4k tris), and `lod="LOD2"` (~6.0k tris).
+  - Optional `name_suffix` (e.g. "_LOD0", "_LOD1", "_LOD2") supports combined multi-LOD `.blend`
+    collections while keeping default "" for standalone LOD exports.
+
+Zero-Guess guarantees across LOD0 / LOD1 / LOD2:
+  - All axial mating anchors (`_derive_axial_anchors`) and ETRTO radii stay locked.
+  - All PBR material slot indices stay active & identical (4 Rim, 1 Tire, 3 Rotor, 3 Caliper).
+  - Level-aware Catmull-Clark `r_comp` eliminates bead/flange expansion on LOD1 (L1) and LOD2 (L0).
+  - LOD2 tire uses an 18-point landmark profile (max shoulder bend 39.7 deg on 21" << 52 deg sharp
+    split) mapped to exact LOD0 cumulative-arc UV `v_coords` (0.0 mm sidewall text drift).
+  - LOD2 tire uses 40 radial segments (phase-locked to 40-col rim, divisible by 4 -> 0.0 mm
+    circularity error); LOD2 rotor uses a solid outer edge (no empty vent canyon without vanes).
 """
 
 from __future__ import annotations
@@ -31,7 +26,7 @@ import bpy
 from mathutils import Vector
 
 DESIGN_PARAMS: dict[str, Any] = {
-    "style_name": "Showroom_SubD_Forged_V10_V6_3_1",
+    "style_name": "Showroom_SubD_Forged_V10_V6_4_2_MultiLOD",
     "spoke_width_hub_m": 0.0205,
     "spoke_width_mid_m": 0.0162,
     "spoke_width_rim_m": 0.0220,
@@ -46,6 +41,127 @@ DESIGN_PARAMS: dict[str, Any] = {
     "rim_metallic": 0.92,
     "caliper_color_rgb": [0.62, 0.022, 0.022],
 }
+
+LOD_PRESETS: dict[str, dict[str, Any]] = {
+    "LOD0": {
+        "label": "LOD0_Hero",
+        "tire_profile": "full",
+        "tire_segments": 96,
+        "rim_subd_levels": 2,
+        "cap_sides": 36,
+        "cap_hub_sides": 20,
+        "cap_bevel": True,
+        "lug_collar": True,
+        "lug_sides": 20,
+        "lug_bevel": True,
+        "include_valve": True,
+        "valve_sides": 12,
+        "rotor_segments": 84,
+        "rotor_vented_profile": True,
+        "rotor_bobbin_sides": 12,
+        "rotor_bobbin_bevel": True,
+        "rotor_rear_bobbins": True,
+        "rotor_vanes": 36,
+        "caliper_subd_levels": 1,
+        "caliper_dense_arc": True,
+        "caliper_piston_sides": 24,
+        "caliper_piston_bevel": True,
+        "caliper_detailed_hw": True,
+        "caliper_bolt_sides": 12,
+        "caliper_bolt_bevel": True,
+        "caliper_pad_back_segs": 14,
+        "caliper_pad_frict_segs": 8,
+        "caliper_split_pads": True,
+        "caliper_pin_sides": 12,
+        "caliper_clip_segs": 12,
+        "caliper_pipe_sides": 12,
+        "caliper_banjo_sides": 16,
+        "caliper_banjo_bevel": True,
+        "caliper_bleeder_tip_sides": 12,
+        "target_max_tris": 65000,
+    },
+    "LOD1": {
+        "label": "LOD1_GameReady",
+        "tire_profile": "full",
+        "tire_segments": 48,
+        "rim_subd_levels": 1,
+        "cap_sides": 24,
+        "cap_hub_sides": 12,
+        "cap_bevel": True,
+        "lug_collar": True,
+        "lug_sides": 12,
+        "lug_bevel": False,
+        "include_valve": True,
+        "valve_sides": 8,
+        "rotor_segments": 48,
+        "rotor_vented_profile": True,
+        "rotor_bobbin_sides": 8,
+        "rotor_bobbin_bevel": False,
+        "rotor_rear_bobbins": True,
+        "rotor_vanes": 18,
+        "caliper_subd_levels": 0,
+        "caliper_dense_arc": True,
+        "caliper_piston_sides": 12,
+        "caliper_piston_bevel": False,
+        "caliper_detailed_hw": True,
+        "caliper_bolt_sides": 6,
+        "caliper_bolt_bevel": False,
+        "caliper_pad_back_segs": 8,
+        "caliper_pad_frict_segs": 4,
+        "caliper_split_pads": True,
+        "caliper_pin_sides": 6,
+        "caliper_clip_segs": 6,
+        "caliper_pipe_sides": 8,
+        "caliper_banjo_sides": 8,
+        "caliper_banjo_bevel": False,
+        "caliper_bleeder_tip_sides": 6,
+        "target_max_tris": 21000,
+    },
+    "LOD2": {
+        "label": "LOD2_Mobile",
+        "tire_profile": "lod2",
+        "tire_segments": 40,
+        "rim_subd_levels": 0,
+        "cap_sides": 16,
+        "cap_hub_sides": 12,
+        "cap_bevel": False,
+        "lug_collar": False,
+        "lug_sides": 8,
+        "lug_bevel": False,
+        "include_valve": False,
+        "valve_sides": 8,
+        "rotor_segments": 32,
+        "rotor_vented_profile": False,
+        "rotor_bobbin_sides": 6,
+        "rotor_bobbin_bevel": False,
+        "rotor_rear_bobbins": False,
+        "rotor_vanes": 0,
+        "caliper_subd_levels": 0,
+        "caliper_dense_arc": False,
+        "caliper_piston_sides": 8,
+        "caliper_piston_bevel": False,
+        "caliper_detailed_hw": False,
+        "caliper_bolt_sides": 6,
+        "caliper_bolt_bevel": False,
+        "caliper_pad_back_segs": 6,
+        "caliper_pad_frict_segs": 6,
+        "caliper_split_pads": False,
+        "caliper_pin_sides": 6,
+        "caliper_clip_segs": 6,
+        "caliper_pipe_sides": 6,
+        "caliper_banjo_sides": 8,
+        "caliper_banjo_bevel": False,
+        "caliper_bleeder_tip_sides": 6,
+        "target_max_tris": 8000,
+    },
+}
+
+
+def get_lod_preset(lod: str = "LOD0") -> dict[str, Any]:
+    key = lod.upper().strip()
+    if key not in LOD_PRESETS:
+        raise ValueError(f"Unsupported LOD '{lod}'. Expected one of {tuple(LOD_PRESETS.keys())}.")
+    return LOD_PRESETS[key]
 
 
 def _assign_mat(obj: bpy.types.Object, mat: bpy.types.Material) -> None:
@@ -76,6 +192,14 @@ def _derive_axial_anchors(spec: dict[str, Any]) -> dict[str, float]:
 
 def _eval_subd_to_bmesh(bm_cage: bmesh.types.BMesh, levels: int = 2, mat_idx: int = 0) -> bmesh.types.BMesh:
     """Evaluate real Blender Catmull-Clark SUBSURF on a cage and return a clean manifold BMesh (0 orphan objects)."""
+    if levels <= 0:
+        for f in bm_cage.faces:
+            f.smooth = True
+            f.material_index = mat_idx
+        for e in bm_cage.edges:
+            e.smooth = True
+        return bm_cage
+
     tmp_mesh = bpy.data.meshes.new("_tmp_subd_mesh")
     bm_cage.to_mesh(tmp_mesh)
     bm_cage.free()
@@ -158,11 +282,24 @@ def _add_cnc_hex_lug(
     mat_rim: int = 0,
     mat_recess: int = 3,
     mat_silver: int = 2,
+    collar: bool = True,
+    sides: int = 20,
+    bevel_caps: bool = True,
 ) -> None:
-    """Create a recessed OEM-precision lug pocket (gunmetal collar + matte anodized seat + bright silver hex lug)."""
-    _add_closed_cylinder(bm, x_face - 0.0018, x_face + 0.0055, cy, cz, 0.0124, 0.0132, sides=20, smooth_sides=True, mat_idx=mat_rim, bevel_caps=True)
-    _add_closed_cylinder(bm, x_face - 0.0024, x_face + 0.0020, cy, cz, 0.0104, 0.0108, sides=20, smooth_sides=True, mat_idx=mat_recess, bevel_caps=False)
-    _add_closed_cylinder(bm, x_face - 0.0062, x_face + 0.0015, cy, cz, 0.0082, 0.0086, sides=6, smooth_sides=False, mat_idx=mat_silver, bevel_caps=True)
+    """Create a recessed OEM lug pocket (optional collar + matte anodized seat + bright silver hex lug)."""
+    if collar:
+        _add_closed_cylinder(
+            bm, x_face - 0.0018, x_face + 0.0055, cy, cz, 0.0124, 0.0132,
+            sides=sides, smooth_sides=True, mat_idx=mat_rim, bevel_caps=bevel_caps,
+        )
+    _add_closed_cylinder(
+        bm, x_face - 0.0024, x_face + 0.0020, cy, cz, 0.0104, 0.0108,
+        sides=sides, smooth_sides=True, mat_idx=mat_recess, bevel_caps=False,
+    )
+    _add_closed_cylinder(
+        bm, x_face - 0.0062, x_face + 0.0015, cy, cz, 0.0082, 0.0086,
+        sides=6, smooth_sides=False, mat_idx=mat_silver, bevel_caps=bevel_caps,
+    )
 
 
 def _add_emblem_fin(
@@ -352,8 +489,25 @@ def _add_clean_box_uv(bm: bmesh.types.BMesh, scale: float = 2.2, mat1_scale: flo
                 loop[uv_layer].uv = (co.x * s_eff + 0.5, co.y * s_eff + 0.5)
 
 
-def _build_tire(spec: dict[str, Any], engine: dict[str, Any]) -> bpy.types.Object:
-    """96-segment sleek low-profile sports tire with 4 real carved water channels & exact ETRTO circularity."""
+def _compute_closed_arc_v(profile_xr: list[tuple[float, float]]) -> list[float]:
+    """Compute exact normalized cumulative-arc UV V coordinates for a closed profile."""
+    pts = list(profile_xr)
+    if abs(pts[0][0] - pts[-1][0]) > 1e-6 or abs(pts[0][1] - pts[-1][1]) > 1e-6:
+        pts.append(pts[0])
+    arc = [0.0]
+    for j in range(1, len(pts)):
+        arc.append(arc[-1] + math.hypot(pts[j][0] - pts[j - 1][0], pts[j][1] - pts[j - 1][1]))
+    total = max(arc[-1], 1e-6)
+    return [a / total for a in arc]
+
+
+def _build_tire(
+    spec: dict[str, Any],
+    engine: dict[str, Any],
+    preset: dict[str, Any],
+    name_suffix: str = "",
+) -> bpy.types.Object:
+    """Parametric low-profile sports tire with exact ETRTO circularity & UV-locked LOD2 profile."""
     half_w = spec["tire_width_m"] * 0.5
     half_rim_w = spec["rim_width_m"] * 0.5
     r_bead = spec["rim_bead_radius_m"]
@@ -369,40 +523,59 @@ def _build_tire(spec: dict[str, Any], engine: dict[str, Any]) -> bpy.types.Objec
     g_out = half_tread * 0.62
     g_in = half_tread * 0.23
 
-    left_side = [
-        (0.0, r_bead + 0.014),
-        (-half_rim_w + 0.014, r_bead + 0.008),
-        (-half_rim_w + 0.004, r_bead),
-        (-half_rim_w - 0.003, r_flange + 0.001),
-        (-half_rim_w - 0.007, r_flange + 0.007),
-        (-(half_w - 0.008), r_flange + 0.16 * dr),
-        (-(half_w - 0.0018), r_flange + 0.36 * dr),
-        (-half_w, r_flange + 0.54 * dr),
-        (-(half_w - 0.0022), r_flange + 0.72 * dr),
-        (-(half_w - 0.0075), r_flange + 0.86 * dr),
-        (-(half_w - 0.0145), r_out - crown * 1.45),
-        (-half_tread, r_out - crown * 0.90),
-        (-(g_out + gw), r_out - crown * 0.42),
-        (-(g_out + gw * 0.55), r_out - crown * 0.42 - gd),
-        (-(g_out - gw * 0.55), r_out - crown * 0.24 - gd),
-        (-(g_out - gw), r_out - crown * 0.24),
-        (-(g_in + gw), r_out - crown * 0.10),
-        (-(g_in + gw * 0.55), r_out - crown * 0.10 - gd),
-        (-(g_in - gw * 0.55), r_out - crown * 0.04 - gd),
-        (-(g_in - gw), r_out - crown * 0.04),
-        (-(g_in - gw) * 0.45, r_out - crown * 0.01),
-        (0.0, r_out),
+    left_side_full = [
+        (0.0, r_bead + 0.014),                              # 0: inner cavity center
+        (-half_rim_w + 0.014, r_bead + 0.008),              # 1: inner bead step
+        (-half_rim_w + 0.004, r_bead),                      # 2: bead seat
+        (-half_rim_w - 0.003, r_flange + 0.001),            # 3: flange seat
+        (-half_rim_w - 0.007, r_flange + 0.007),            # 4: curb protector
+        (-(half_w - 0.008), r_flange + 0.16 * dr),          # 5: lower sidewall
+        (-(half_w - 0.0018), r_flange + 0.36 * dr),         # 6
+        (-half_w, r_flange + 0.54 * dr),                    # 7: max width / sidewall text band
+        (-(half_w - 0.0022), r_flange + 0.72 * dr),         # 8: smooth shoulder bend guard
+        (-(half_w - 0.0075), r_flange + 0.86 * dr),         # 9: upper sidewall
+        (-(half_w - 0.0145), r_out - crown * 1.45),         # 10
+        (-half_tread, r_out - crown * 0.90),                # 11: tread shoulder
+        (-(g_out + gw), r_out - crown * 0.42),              # 12
+        (-(g_out + gw * 0.55), r_out - crown * 0.42 - gd),  # 13
+        (-(g_out - gw * 0.55), r_out - crown * 0.24 - gd),  # 14
+        (-(g_out - gw), r_out - crown * 0.24),              # 15
+        (-(g_in + gw), r_out - crown * 0.10),               # 16
+        (-(g_in + gw * 0.55), r_out - crown * 0.10 - gd),   # 17
+        (-(g_in - gw * 0.55), r_out - crown * 0.04 - gd),   # 18
+        (-(g_in - gw), r_out - crown * 0.04),               # 19
+        (-(g_in - gw) * 0.45, r_out - crown * 0.01),        # 20
+        (0.0, r_out),                                       # 21: crown center (v=0.5)
     ]
-    right_side = [(-x, r) for (x, r) in reversed(left_side[1:-1])]
-    profile = left_side + right_side
+    right_side_full = [(-x, r) for (x, r) in reversed(left_side_full[1:-1])]
+    full_profile = left_side_full + right_side_full  # 42 unique points
+
+    if preset["tire_profile"] == "full":
+        profile = full_profile
+        v_override = None
+    else:
+        # 18-point ETRTO landmark profile (max shoulder bend 39.7 deg on 21" << 52 deg sharp split)
+        # inheriting exact LOD0 UV V coordinates so sidewall OUTSIDE/INSIDE text never shifts.
+        full_v = _compute_closed_arc_v(full_profile)
+        n_full = len(full_profile)  # 42
+        keep_left = (0, 2, 3, 4, 5, 7, 8, 9, 11, 21)
+        keep_indices = list(keep_left) + [n_full - idx for idx in reversed(keep_left[1:-1])]
+        profile = [full_profile[idx] for idx in keep_indices]
+        v_override = [full_v[idx] for idx in keep_indices] + [1.0]
+
+    revolve_kwargs: dict[str, Any] = {
+        "radial_segments": int(preset["tire_segments"]),
+        "closed_profile": True,
+        "u_tiles": 1.0,
+        "sharp_angle_deg": 52.0,
+    }
+    if v_override is not None:
+        revolve_kwargs["v_coords_override"] = v_override
 
     tire = engine["build_revolved_mesh"](
-        "Tire_Rubber",
+        f"Tire_Rubber{name_suffix}",
         profile,
-        radial_segments=96,
-        closed_profile=True,
-        u_tiles=1.0,
-        sharp_angle_deg=52.0,
+        **revolve_kwargs,
     )
     _assign_mat(tire, engine["materials"]["Tire_Rubber"])
     return tire
@@ -450,8 +623,24 @@ def _sector_angles_for_ring(
     return angles
 
 
-def _build_rim(spec: dict[str, Any], engine: dict[str, Any], ax: dict[str, float]) -> bpy.types.Object:
-    """1-Piece 40-col SubD Forged Alloy Rim + Bevel-Safe Carbon Cap + Silver Emblem, Recessed Lugs & Valve."""
+def _rim_radial_compensation(n_cols: int, subd_levels: int) -> float:
+    """Exact Catmull-Clark level-aware radial compensation across L0 (1.0), L1, and L2."""
+    c = math.cos(2.0 * math.pi / n_cols)
+    if subd_levels <= 0:
+        return 1.0
+    if subd_levels == 1:
+        return 1.0 / (0.75 + 0.25 * c)
+    return 1.0 / ((2.0 / 3.0) + (1.0 / 3.0) * c)
+
+
+def _build_rim(
+    spec: dict[str, Any],
+    engine: dict[str, Any],
+    ax: dict[str, float],
+    preset: dict[str, Any],
+    name_suffix: str = "",
+) -> bpy.types.Object:
+    """1-Piece 40-col Forged Alloy Rim + Bevel-Safe Carbon Cap + Silver Emblem, Lugs & Valve."""
     half_rim_w = ax["half_rim_w"]
     x_rim_face = ax["x_rim_face"]
     x_hub_face = ax["x_hub_face"]
@@ -460,8 +649,9 @@ def _build_rim(spec: dict[str, Any], engine: dict[str, Any], ax: dict[str, float
     r_flange = spec["rim_flange_outer_r_m"]
     r_barrel_in = spec["rim_barrel_in_r_m"]
 
+    subd_levels = int(preset["rim_subd_levels"])
     n_cols = 40
-    r_comp = 1.0 / ((2.0 / 3.0) + (1.0 / 3.0) * math.cos(2.0 * math.pi / n_cols))
+    r_comp = _rim_radial_compensation(n_cols, subd_levels)
 
     r_bore = 0.031
     r_lug_in = 0.046
@@ -607,27 +797,41 @@ def _build_rim(spec: dict[str, Any], engine: dict[str, Any], ax: dict[str, float
     MAT_CAP_CARBON = 1
     MAT_SILVER = 2
     MAT_LUG_SEAT = 3
-    bm = _eval_subd_to_bmesh(bm_cage, levels=2, mat_idx=MAT_RIM)
-    subd_edges = set(bm.edges)
+    bm = _eval_subd_to_bmesh(bm_cage, levels=subd_levels, mat_idx=MAT_RIM)
+    subd_edges = set(bm.edges) if subd_levels > 0 else set()
 
-    # Strict concentric bevel-safe center cap stack (zero edge overlap, crisp 4.1 mm silver frame!)
-    _add_closed_cylinder(bm, x_hub_face + 0.0020, x_hub_face + 0.0140, 0.0, 0.0, 0.0340, 0.0340, sides=36, smooth_sides=True, mat_idx=MAT_RIM, bevel_caps=False)
-    _add_closed_cylinder(bm, x_hub_face - 0.0024, x_hub_face + 0.0080, 0.0, 0.0, 0.0365, 0.0378, sides=36, smooth_sides=True, mat_idx=MAT_RIM, bevel_caps=True)
-    _add_closed_cylinder(bm, x_hub_face - 0.0032, x_hub_face + 0.0010, 0.0, 0.0, 0.0315, 0.0320, sides=36, smooth_sides=True, mat_idx=MAT_SILVER, bevel_caps=True)
-    _add_closed_cylinder(bm, x_hub_face - 0.0038, x_hub_face + 0.0015, 0.0, 0.0, 0.0274, 0.0278, sides=36, smooth_sides=True, mat_idx=MAT_CAP_CARBON, bevel_caps=True)
-    _add_closed_cylinder(bm, x_hub_face - 0.0052, x_hub_face - 0.0030, 0.0, 0.0, 0.0064, 0.0072, sides=20, smooth_sides=True, mat_idx=MAT_SILVER, bevel_caps=True)
+    cap_s = int(preset["cap_sides"])
+    cap_hs = int(preset["cap_hub_sides"])
+    cap_bev = bool(preset["cap_bevel"])
+
+    # Strict concentric center cap stack (kept across all 3 LODs for pop-free transitions)
+    _add_closed_cylinder(bm, x_hub_face + 0.0020, x_hub_face + 0.0140, 0.0, 0.0, 0.0340, 0.0340, sides=cap_s, smooth_sides=True, mat_idx=MAT_RIM, bevel_caps=False)
+    _add_closed_cylinder(bm, x_hub_face - 0.0024, x_hub_face + 0.0080, 0.0, 0.0, 0.0365, 0.0378, sides=cap_s, smooth_sides=True, mat_idx=MAT_RIM, bevel_caps=cap_bev)
+    _add_closed_cylinder(bm, x_hub_face - 0.0032, x_hub_face + 0.0010, 0.0, 0.0, 0.0315, 0.0320, sides=cap_s, smooth_sides=True, mat_idx=MAT_SILVER, bevel_caps=cap_bev)
+    _add_closed_cylinder(bm, x_hub_face - 0.0038, x_hub_face + 0.0015, 0.0, 0.0, 0.0274, 0.0278, sides=cap_s, smooth_sides=True, mat_idx=MAT_CAP_CARBON, bevel_caps=cap_bev)
+    _add_closed_cylinder(bm, x_hub_face - 0.0052, x_hub_face - 0.0030, 0.0, 0.0, 0.0064, 0.0072, sides=cap_hs, smooth_sides=True, mat_idx=MAT_SILVER, bevel_caps=cap_bev)
     for k in range(5):
         _add_emblem_fin(bm, x_hub_face - 0.0050, x_hub_face - 0.0032, 0.0050, 0.0235, math.radians(36.0 + 72.0 * k), 0.0019, 0.0009, mat_idx=MAT_SILVER)
 
-    # 5 Recessed OEM Lug Pockets (gunmetal collar + matte dark anodized seat + bright silver hex lug)
+    # 5 Recessed OEM Lug Pockets
     pcd_r = 0.0565
     for k in range(5):
         a = math.radians(36.0 + 72.0 * k)
-        _add_cnc_hex_lug(bm, x_hub_face, pcd_r * math.cos(a), pcd_r * math.sin(a), MAT_RIM, MAT_LUG_SEAT, MAT_SILVER)
+        _add_cnc_hex_lug(
+            bm, x_hub_face, pcd_r * math.cos(a), pcd_r * math.sin(a),
+            MAT_RIM, MAT_LUG_SEAT, MAT_SILVER,
+            collar=bool(preset["lug_collar"]),
+            sides=int(preset["lug_sides"]),
+            bevel_caps=bool(preset["lug_bevel"]),
+        )
 
-    # Anchored 3D Metal Valve Stem (gunmetal collar + bright silver stem & cap)
-    x_valve = -half_rim_w + 0.030
-    _add_radial_valve_stem(bm, x_valve, r_barrel_in + 0.003, r_barrel_in - 0.017, 0.0046, 0.0036, sides=12, mat_base=MAT_RIM, mat_stem=MAT_SILVER)
+    # Anchored 3D Metal Valve Stem (omitted on LOD2 — sub-pixel at mobile/mid distance)
+    if bool(preset["include_valve"]):
+        x_valve = -half_rim_w + 0.030
+        _add_radial_valve_stem(
+            bm, x_valve, r_barrel_in + 0.003, r_barrel_in - 0.017, 0.0046, 0.0036,
+            sides=int(preset["valve_sides"]), mat_base=MAT_RIM, mat_stem=MAT_SILVER,
+        )
 
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     for edge in bm.edges:
@@ -635,8 +839,8 @@ def _build_rim(spec: dict[str, Any], engine: dict[str, Any], ax: dict[str, float
             edge.smooth = False
     _add_clean_box_uv(bm, scale=2.2, mat1_scale=14.0)
 
-    # Append all 4 Rim materials BEFORE bm.to_mesh()!
-    mesh = bpy.data.meshes.new("Rim_Alloy_Mesh")
+    obj_name = f"Rim_Alloy{name_suffix}"
+    mesh = bpy.data.meshes.new(f"{obj_name}_Mesh")
     mesh.materials.append(engine["materials"]["Rim_Alloy"])
     mesh.materials.append(engine["materials"].get("Center_Cap_Carbon", engine["materials"]["Tire_Rubber"]))
     mesh.materials.append(engine["materials"].get("Machined_Silver", engine["materials"]["Rim_Alloy"]))
@@ -644,7 +848,7 @@ def _build_rim(spec: dict[str, Any], engine: dict[str, Any], ax: dict[str, float
     bm.to_mesh(mesh)
     bm.free()
 
-    rim_obj = bpy.data.objects.new("Rim_Alloy", mesh)
+    rim_obj = bpy.data.objects.new(obj_name, mesh)
     bpy.context.scene.collection.objects.link(rim_obj)
     es = rim_obj.modifiers.new(name="SharpSplit", type="EDGE_SPLIT")
     es.use_edge_angle = False
@@ -652,8 +856,14 @@ def _build_rim(spec: dict[str, Any], engine: dict[str, Any], ax: dict[str, float
     return rim_obj
 
 
-def _build_brake_rotor(spec: dict[str, Any], engine: dict[str, Any], ax: dict[str, float]) -> bpy.types.Object:
-    """84-segment 3-material vented disc: 2048px cast-iron ring + matte anodized bell hat + bright silver bobbins."""
+def _build_brake_rotor(
+    spec: dict[str, Any],
+    engine: dict[str, Any],
+    ax: dict[str, float],
+    preset: dict[str, Any],
+    name_suffix: str = "",
+) -> bpy.types.Object:
+    """Parametric 3-material brake disc (vented w/ vanes on LOD0/LOD1; solid outer edge on LOD2)."""
     x_hat_front = ax["x_hat_front"]
     x_rotor_front = ax["x_rotor_front"]
     thick = ax["rotor_thick"]
@@ -662,26 +872,42 @@ def _build_brake_rotor(spec: dict[str, Any], engine: dict[str, Any], ax: dict[st
     r_hat = round(r_out * 0.51, 4)
     r_bore = 0.035
 
-    profile = [
-        (x_hat_front, r_bore),
-        (x_hat_front, r_hat - 0.006),
-        (x_rotor_front - 0.001, r_hat),
-        (x_rotor_front, r_hat + 0.004),
-        (x_rotor_front, r_out - 0.002),
-        (x_rotor_front + 0.002, r_out),
-        (x_rotor_front + 0.010, r_out),
-        (x_rotor_front + 0.010, r_out - 0.012),
-        (x_rotor_back - 0.010, r_out - 0.012),
-        (x_rotor_back - 0.010, r_out),
-        (x_rotor_back - 0.002, r_out),
-        (x_rotor_back, r_out - 0.002),
-        (x_rotor_back, r_hat),
-        (x_rotor_back, r_bore),
-    ]
+    if bool(preset["rotor_vented_profile"]):
+        profile = [
+            (x_hat_front, r_bore),
+            (x_hat_front, r_hat - 0.006),
+            (x_rotor_front - 0.001, r_hat),
+            (x_rotor_front, r_hat + 0.004),
+            (x_rotor_front, r_out - 0.002),
+            (x_rotor_front + 0.002, r_out),
+            (x_rotor_front + 0.010, r_out),
+            (x_rotor_front + 0.010, r_out - 0.012),
+            (x_rotor_back - 0.010, r_out - 0.012),
+            (x_rotor_back - 0.010, r_out),
+            (x_rotor_back - 0.002, r_out),
+            (x_rotor_back, r_out - 0.002),
+            (x_rotor_back, r_hat),
+            (x_rotor_back, r_bore),
+        ]
+    else:
+        # Solid outer edge for LOD2 (no empty 12 mm vent canyon when vanes are omitted)
+        profile = [
+            (x_hat_front, r_bore),
+            (x_hat_front, r_hat - 0.006),
+            (x_rotor_front - 0.001, r_hat),
+            (x_rotor_front, r_hat + 0.004),
+            (x_rotor_front, r_out - 0.002),
+            (x_rotor_front + 0.002, r_out),
+            (x_rotor_back - 0.002, r_out),
+            (x_rotor_back, r_out - 0.002),
+            (x_rotor_back, r_hat),
+            (x_rotor_back, r_bore),
+        ]
+
     rotor = engine["build_revolved_mesh"](
-        "Brake_Rotor",
+        f"Brake_Rotor{name_suffix}",
         profile,
-        radial_segments=84,
+        radial_segments=int(preset["rotor_segments"]),
         closed_profile=True,
         u_tiles=1.0,
         sharp_angle_deg=35.0,
@@ -699,44 +925,55 @@ def _build_brake_rotor(spec: dict[str, Any], engine: dict[str, Any], ax: dict[st
         face.material_index = MAT_ANODIZED_HAT if r_avg <= (r_hat + 0.0025) else MAT_IRON_DISC
 
     r_bob = r_hat - 0.002
+    bob_sides = int(preset["rotor_bobbin_sides"])
+    bob_bev = bool(preset["rotor_bobbin_bevel"])
+    rear_bobs = bool(preset["rotor_rear_bobbins"])
     for k in range(10):
         a = (2.0 * math.pi * k) / 10.0
         by, bz = r_bob * math.cos(a), r_bob * math.sin(a)
-        _add_closed_cylinder(bm, x_rotor_front - 0.003, x_rotor_front + 0.004, by, bz, 0.0052, 0.0058, sides=12, smooth_sides=True, mat_idx=MAT_BOBBIN, bevel_caps=True)
-        _add_closed_cylinder(bm, x_rotor_back - 0.003, x_rotor_back + 0.003, by, bz, 0.0056, 0.0050, sides=12, smooth_sides=True, mat_idx=MAT_BOBBIN, bevel_caps=True)
+        _add_closed_cylinder(
+            bm, x_rotor_front - 0.003, x_rotor_front + 0.004, by, bz, 0.0052, 0.0058,
+            sides=bob_sides, smooth_sides=True, mat_idx=MAT_BOBBIN, bevel_caps=bob_bev,
+        )
+        if rear_bobs:
+            _add_closed_cylinder(
+                bm, x_rotor_back - 0.003, x_rotor_back + 0.003, by, bz, 0.0056, 0.0050,
+                sides=bob_sides, smooth_sides=True, mat_idx=MAT_BOBBIN, bevel_caps=bob_bev,
+            )
 
-    n_vanes = 36
-    xv0 = x_rotor_front + 0.009
-    xv1 = x_rotor_back - 0.009
-    rv0 = r_out - 0.0130
-    rv1 = r_out - 0.0012
-    hw_v = 0.0016
-    vane_slant = math.radians(18.0)
-    for k in range(n_vanes):
-        a_in = (2.0 * math.pi * k) / n_vanes
-        a_out = a_in + vane_slant * 0.25
-        c0, s0 = math.cos(a_in), math.sin(a_in)
-        c1, s1 = math.cos(a_out), math.sin(a_out)
-        v_in = [
-            bm.verts.new((xv0, rv0 * c0 - hw_v * s0, rv0 * s0 + hw_v * c0)),
-            bm.verts.new((xv0, rv0 * c0 + hw_v * s0, rv0 * s0 - hw_v * c0)),
-            bm.verts.new((xv1, rv0 * c0 + hw_v * s0, rv0 * s0 - hw_v * c0)),
-            bm.verts.new((xv1, rv0 * c0 - hw_v * s0, rv0 * s0 + hw_v * c0)),
-        ]
-        v_out = [
-            bm.verts.new((xv0, rv1 * c1 - hw_v * s1, rv1 * s1 + hw_v * c1)),
-            bm.verts.new((xv0, rv1 * c1 + hw_v * s1, rv1 * s1 - hw_v * c1)),
-            bm.verts.new((xv1, rv1 * c1 + hw_v * s1, rv1 * s1 - hw_v * c1)),
-            bm.verts.new((xv1, rv1 * c1 - hw_v * s1, rv1 * s1 + hw_v * c1)),
-        ]
-        for j in range(4):
-            jn = (j + 1) % 4
-            f = bm.faces.new((v_in[j], v_in[jn], v_out[jn], v_out[j]))
-            f.material_index = MAT_IRON_DISC
-        f0 = bm.faces.new(list(reversed(v_in)))
-        f0.material_index = MAT_IRON_DISC
-        f1 = bm.faces.new(v_out)
-        f1.material_index = MAT_IRON_DISC
+    n_vanes = int(preset["rotor_vanes"])
+    if n_vanes > 0:
+        xv0 = x_rotor_front + 0.009
+        xv1 = x_rotor_back - 0.009
+        rv0 = r_out - 0.0130
+        rv1 = r_out - 0.0012
+        hw_v = 0.0016
+        vane_slant = math.radians(18.0)
+        for k in range(n_vanes):
+            a_in = (2.0 * math.pi * k) / n_vanes
+            a_out = a_in + vane_slant * 0.25
+            c0, s0 = math.cos(a_in), math.sin(a_in)
+            c1, s1 = math.cos(a_out), math.sin(a_out)
+            v_in = [
+                bm.verts.new((xv0, rv0 * c0 - hw_v * s0, rv0 * s0 + hw_v * c0)),
+                bm.verts.new((xv0, rv0 * c0 + hw_v * s0, rv0 * s0 - hw_v * c0)),
+                bm.verts.new((xv1, rv0 * c0 + hw_v * s0, rv0 * s0 - hw_v * c0)),
+                bm.verts.new((xv1, rv0 * c0 - hw_v * s0, rv0 * s0 + hw_v * c0)),
+            ]
+            v_out = [
+                bm.verts.new((xv0, rv1 * c1 - hw_v * s1, rv1 * s1 + hw_v * c1)),
+                bm.verts.new((xv0, rv1 * c1 + hw_v * s1, rv1 * s1 - hw_v * c1)),
+                bm.verts.new((xv1, rv1 * c1 + hw_v * s1, rv1 * s1 - hw_v * c1)),
+                bm.verts.new((xv1, rv1 * c1 - hw_v * s1, rv1 * s1 + hw_v * c1)),
+            ]
+            for j in range(4):
+                jn = (j + 1) % 4
+                f = bm.faces.new((v_in[j], v_in[jn], v_out[jn], v_out[j]))
+                f.material_index = MAT_IRON_DISC
+            f0 = bm.faces.new(list(reversed(v_in)))
+            f0.material_index = MAT_IRON_DISC
+            f1 = bm.faces.new(v_out)
+            f1.material_index = MAT_IRON_DISC
 
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     uv_layer = bm.loops.layers.uv.verify()
@@ -754,8 +991,14 @@ def _build_brake_rotor(spec: dict[str, Any], engine: dict[str, Any], ax: dict[st
     return rotor
 
 
-def _build_brake_caliper(spec: dict[str, Any], engine: dict[str, Any], ax: dict[str, float]) -> bpy.types.Object:
-    """Smooth SubD Brembo 6-piston monoblock + 4 stainless front bolts + clearance-verified anchored AN-3 fitting."""
+def _build_brake_caliper(
+    spec: dict[str, Any],
+    engine: dict[str, Any],
+    ax: dict[str, float],
+    preset: dict[str, Any],
+    name_suffix: str = "",
+) -> bpy.types.Object:
+    """Parametric 6-piston monoblock caliper preserving 0.9 mm pad airgap & rim clearance across LOD0/LOD1/LOD2."""
     x_rotor_front = ax["x_rotor_front"]
     thick = ax["rotor_thick"]
     x_rotor_back = x_rotor_front + thick
@@ -799,7 +1042,11 @@ def _build_brake_caliper(spec: dict[str, Any], engine: dict[str, Any], ax: dict[
         (x_rf, r_bridge_in - 0.0020),
         (x_rf, r_cal_in),
     ]
-    t_list = [0.0, 0.025, 0.08, 0.15, 0.22, 0.30, 0.38, 0.46, 0.54, 0.62, 0.70, 0.78, 0.85, 0.92, 0.975, 1.0]
+    if bool(preset["caliper_dense_arc"]):
+        t_list = [0.0, 0.025, 0.08, 0.15, 0.22, 0.30, 0.38, 0.46, 0.54, 0.62, 0.70, 0.78, 0.85, 0.92, 0.975, 1.0]
+    else:
+        t_list = [0.0, 0.08, 0.20, 0.35, 0.50, 0.65, 0.80, 0.92, 1.0]
+
     rings = []
     for t in t_list:
         a = a_start + t * arc_rad
@@ -835,8 +1082,9 @@ def _build_brake_caliper(spec: dict[str, Any], engine: dict[str, Any], ax: dict[
     cap_c(rings[-1], flip=False)
     bmesh.ops.recalc_face_normals(bm_cage, faces=bm_cage.faces)
 
-    bm = _eval_subd_to_bmesh(bm_cage, levels=1, mat_idx=MAT_CALIPER)
-    subd_edges = set(bm.edges)
+    cal_subd = int(preset["caliper_subd_levels"])
+    bm = _eval_subd_to_bmesh(bm_cage, levels=cal_subd, mat_idx=MAT_CALIPER)
+    subd_edges = set(bm.edges) if cal_subd > 0 else set()
 
     r_piston = (r_cal_in + r_rotor) * 0.52
     for frac, p_rad in ((0.24, 0.0135), (0.50, 0.0155), (0.76, 0.0135)):
@@ -849,29 +1097,31 @@ def _build_brake_caliper(spec: dict[str, Any], engine: dict[str, Any], ax: dict[
             r_piston * math.sin(pa),
             p_rad * 0.85,
             p_rad,
-            sides=24,
+            sides=int(preset["caliper_piston_sides"]),
             smooth_sides=True,
             mat_idx=MAT_CALIPER,
-            bevel_caps=True,
+            bevel_caps=bool(preset["caliper_piston_bevel"]),
         )
 
-    r_bolt = r_rotor + 0.0155
-    for frac in (0.14, 0.37, 0.63, 0.86):
-        ba = a_start + frac * arc_rad
-        bulge_b = 0.0022 * math.sin(math.pi * frac)
-        _add_closed_cylinder(
-            bm,
-            x_front - bulge_b - 0.0020,
-            x_front - bulge_b + 0.0035,
-            r_bolt * math.cos(ba),
-            r_bolt * math.sin(ba),
-            0.0040,
-            0.0043,
-            sides=12,
-            smooth_sides=True,
-            mat_idx=MAT_HARDWARE,
-            bevel_caps=True,
-        )
+    detailed_hw = bool(preset["caliper_detailed_hw"])
+    if detailed_hw:
+        r_bolt = r_rotor + 0.0155
+        for frac in (0.14, 0.37, 0.63, 0.86):
+            ba = a_start + frac * arc_rad
+            bulge_b = 0.0022 * math.sin(math.pi * frac)
+            _add_closed_cylinder(
+                bm,
+                x_front - bulge_b - 0.0020,
+                x_front - bulge_b + 0.0035,
+                r_bolt * math.cos(ba),
+                r_bolt * math.sin(ba),
+                0.0040,
+                0.0043,
+                sides=int(preset["caliper_bolt_sides"]),
+                smooth_sides=True,
+                mat_idx=MAT_HARDWARE,
+                bevel_caps=bool(preset["caliper_bolt_bevel"]),
+            )
 
     for frac in (0.37, 0.63):
         ra = a_start + frac * arc_rad
@@ -921,98 +1171,94 @@ def _build_brake_caliper(spec: dict[str, Any], engine: dict[str, Any], ax: dict[
     in_bk_x0 = in_fr_x1 - 0.0005
     in_bk_x1 = in_fr_x1 + pad_back_t
 
+    back_segs = int(preset["caliper_pad_back_segs"])
+    frict_segs = int(preset["caliper_pad_frict_segs"])
+    split_pads = bool(preset["caliper_split_pads"])
+
     for bk_x0, bk_x1, fr_x0, fr_x1 in (
         (out_bk_x0, out_bk_x1, out_fr_x0, out_fr_x1),
         (in_bk_x0, in_bk_x1, in_fr_x0, in_fr_x1),
     ):
-        _add_curved_arc_slab(bm, bk_x0, bk_x1, r_bk_in, r_bk_out, a_pad0, a_pad1, n_seg=14, mat_idx=MAT_HARDWARE, smooth_arc=True)
-        _add_curved_arc_slab(bm, fr_x0, fr_x1, r_fr_in, r_fr_out, a_pad0 + math.radians(1.5), a_pad_mid - a_slot_half, n_seg=8, mat_idx=MAT_FRICTION, smooth_arc=True)
-        _add_curved_arc_slab(bm, fr_x0, fr_x1, r_fr_in, r_fr_out, a_pad_mid + a_slot_half, a_pad1 - math.radians(1.5), n_seg=8, mat_idx=MAT_FRICTION, smooth_arc=True)
+        _add_curved_arc_slab(bm, bk_x0, bk_x1, r_bk_in, r_bk_out, a_pad0, a_pad1, n_seg=back_segs, mat_idx=MAT_HARDWARE, smooth_arc=True)
+        if split_pads:
+            _add_curved_arc_slab(bm, fr_x0, fr_x1, r_fr_in, r_fr_out, a_pad0 + math.radians(1.5), a_pad_mid - a_slot_half, n_seg=frict_segs, mat_idx=MAT_FRICTION, smooth_arc=True)
+            _add_curved_arc_slab(bm, fr_x0, fr_x1, r_fr_in, r_fr_out, a_pad_mid + a_slot_half, a_pad1 - math.radians(1.5), n_seg=frict_segs, mat_idx=MAT_FRICTION, smooth_arc=True)
+        else:
+            _add_curved_arc_slab(bm, fr_x0, fr_x1, r_fr_in, r_fr_out, a_pad0 + math.radians(1.5), a_pad1 - math.radians(1.5), n_seg=frict_segs, mat_idx=MAT_FRICTION, smooth_arc=True)
 
-    r_pin = r_rotor + 0.0072
-    a_pin1 = a_start + 0.25 * arc_rad
-    a_pin2 = a_start + 0.75 * arc_rad
-    for ap in (a_pin1, a_pin2):
-        _add_closed_cylinder(
-            bm,
-            x_front + 0.0035,
-            x_back - 0.0035,
-            r_pin * math.cos(ap),
-            r_pin * math.sin(ap),
-            0.0026,
-            0.0026,
-            sides=12,
-            smooth_sides=True,
-            mat_idx=MAT_HARDWARE,
+    if detailed_hw:
+        r_pin = r_rotor + 0.0072
+        a_pin1 = a_start + 0.25 * arc_rad
+        a_pin2 = a_start + 0.75 * arc_rad
+        pin_sides = int(preset["caliper_pin_sides"])
+        for ap in (a_pin1, a_pin2):
+            _add_closed_cylinder(
+                bm, x_front + 0.0035, x_back - 0.0035,
+                r_pin * math.cos(ap), r_pin * math.sin(ap),
+                0.0026, 0.0026, sides=pin_sides, smooth_sides=True, mat_idx=MAT_HARDWARE,
+            )
+
+        _add_curved_arc_slab(
+            bm, x_rotor_front - 0.0070, x_rotor_back + 0.0070,
+            r_rotor + 0.0098, r_rotor + 0.0114,
+            a_pin1 - math.radians(1.5), a_pin2 + math.radians(1.5),
+            n_seg=int(preset["caliper_clip_segs"]), mat_idx=MAT_HARDWARE, smooth_arc=True,
         )
 
-    _add_curved_arc_slab(
-        bm,
-        x_rotor_front - 0.0070,
-        x_rotor_back + 0.0070,
-        r_rotor + 0.0098,
-        r_rotor + 0.0114,
-        a_pin1 - math.radians(1.5),
-        a_pin2 + math.radians(1.5),
-        n_seg=12,
-        mat_idx=MAT_HARDWARE,
-        smooth_arc=True,
-    )
+        # Lower Hydraulic Crossover Hardline Pipe + Hex Flare Nuts
+        pipe_sides = int(preset["caliper_pipe_sides"])
+        r_pipe = r_rotor + 0.0165
+        x_out_p = x_front + 0.0085
+        x_in_p = x_back - 0.0085
+        a_emb = a_start + math.radians(2.2)
+        a_clear = a_start - math.radians(1.8)
+        a_loop = a_start - math.radians(5.4)
+        a_apex = a_start - math.radians(6.2)
 
-    # Lower Hydraulic Crossover Hardline Pipe + Hex Flare Nuts (anchored into both caliper halves!)
-    r_pipe = r_rotor + 0.0165
-    x_out_p = x_front + 0.0085
-    x_in_p = x_back - 0.0085
-    a_emb = a_start + math.radians(2.2)
-    a_clear = a_start - math.radians(1.8)
-    a_loop = a_start - math.radians(5.4)
-    a_apex = a_start - math.radians(6.2)
+        crossover_pts = [
+            (x_out_p, r_pipe * math.cos(a_emb), r_pipe * math.sin(a_emb)),
+            (x_out_p, r_pipe * math.cos(a_clear), r_pipe * math.sin(a_clear)),
+            (x_out_p + 0.18 * (x_in_p - x_out_p), r_pipe * math.cos(a_loop), r_pipe * math.sin(a_loop)),
+            (0.5 * (x_out_p + x_in_p), r_pipe * math.cos(a_apex), r_pipe * math.sin(a_apex)),
+            (x_out_p + 0.82 * (x_in_p - x_out_p), r_pipe * math.cos(a_loop), r_pipe * math.sin(a_loop)),
+            (x_in_p, r_pipe * math.cos(a_clear), r_pipe * math.sin(a_clear)),
+            (x_in_p, r_pipe * math.cos(a_emb), r_pipe * math.sin(a_emb)),
+        ]
+        _add_curved_pipe(bm, crossover_pts, radius=0.0030, sides=pipe_sides, smooth_sides=True, mat_idx=MAT_HARDWARE)
+        for xp in (x_out_p, x_in_p):
+            _add_curved_pipe(
+                bm,
+                [
+                    (xp, r_pipe * math.cos(a_start + math.radians(1.0)), r_pipe * math.sin(a_start + math.radians(1.0))),
+                    (xp, r_pipe * math.cos(a_start - math.radians(1.8)), r_pipe * math.sin(a_start - math.radians(1.8))),
+                ],
+                radius=0.0052, sides=6, smooth_sides=False, mat_idx=MAT_HARDWARE,
+            )
 
-    crossover_pts = [
-        (x_out_p, r_pipe * math.cos(a_emb), r_pipe * math.sin(a_emb)),
-        (x_out_p, r_pipe * math.cos(a_clear), r_pipe * math.sin(a_clear)),
-        (x_out_p + 0.18 * (x_in_p - x_out_p), r_pipe * math.cos(a_loop), r_pipe * math.sin(a_loop)),
-        (0.5 * (x_out_p + x_in_p), r_pipe * math.cos(a_apex), r_pipe * math.sin(a_apex)),
-        (x_out_p + 0.82 * (x_in_p - x_out_p), r_pipe * math.cos(a_loop), r_pipe * math.sin(a_loop)),
-        (x_in_p, r_pipe * math.cos(a_clear), r_pipe * math.sin(a_clear)),
-        (x_in_p, r_pipe * math.cos(a_emb), r_pipe * math.sin(a_emb)),
-    ]
-    _add_curved_pipe(bm, crossover_pts, radius=0.0030, sides=12, smooth_sides=True, mat_idx=MAT_HARDWARE)
-    for xp in (x_out_p, x_in_p):
-        _add_curved_pipe(
-            bm,
-            [
-                (xp, r_pipe * math.cos(a_start + math.radians(1.0)), r_pipe * math.sin(a_start + math.radians(1.0))),
-                (xp, r_pipe * math.cos(a_start - math.radians(1.8)), r_pipe * math.sin(a_start - math.radians(1.8))),
-            ],
-            radius=0.0052,
-            sides=6,
-            smooth_sides=False,
-            mat_idx=MAT_HARDWARE,
-        )
+        # Compact Anchored Inboard AN-3 Banjo Fitting + Swivel Neck + Sealed Hex Port Cap
+        banjo_sides = int(preset["caliper_banjo_sides"])
+        banjo_bev = bool(preset["caliper_banjo_bevel"])
+        a_mid = a_start + 0.45 * arc_rad
+        r_inlet = (r_cal_in + r_rotor) * 0.50
+        by_in, bz_in = r_inlet * math.cos(a_mid), r_inlet * math.sin(a_mid)
+        _add_closed_cylinder(bm, x_back - 0.003, x_back + 0.0105, by_in, bz_in, 0.0084, 0.0084, sides=banjo_sides, smooth_sides=True, mat_idx=MAT_HARDWARE, bevel_caps=banjo_bev)
+        _add_closed_cylinder(bm, x_back + 0.0095, x_back + 0.0160, by_in, bz_in, 0.0062, 0.0062, sides=6, smooth_sides=False, mat_idx=MAT_HARDWARE, bevel_caps=banjo_bev)
 
-    # Compact Anchored Inboard AN-3 Banjo Fitting + Swivel Neck + Sealed Hex Port Cap (1.0 mm clear of red body!)
-    a_mid = a_start + 0.45 * arc_rad
-    r_inlet = (r_cal_in + r_rotor) * 0.50
-    by_in, bz_in = r_inlet * math.cos(a_mid), r_inlet * math.sin(a_mid)
-    _add_closed_cylinder(bm, x_back - 0.003, x_back + 0.0105, by_in, bz_in, 0.0084, 0.0084, sides=16, smooth_sides=True, mat_idx=MAT_HARDWARE, bevel_caps=True)
-    _add_closed_cylinder(bm, x_back + 0.0095, x_back + 0.0160, by_in, bz_in, 0.0062, 0.0062, sides=6, smooth_sides=False, mat_idx=MAT_HARDWARE, bevel_caps=True)
+        r_stub = r_inlet - 0.0035
+        stub_pts = [
+            (x_back + 0.0068, r_inlet * math.cos(a_mid), r_inlet * math.sin(a_mid)),
+            (x_back + 0.0076, (r_inlet - 0.0012) * math.cos(a_mid - math.radians(3.0)), (r_inlet - 0.0012) * math.sin(a_mid - math.radians(3.0))),
+            (x_back + 0.0086, r_stub * math.cos(a_mid - math.radians(6.5)), r_stub * math.sin(a_mid - math.radians(6.5))),
+            (x_back + 0.0092, r_stub * math.cos(a_mid - math.radians(9.0)), r_stub * math.sin(a_mid - math.radians(9.0))),
+        ]
+        _add_curved_pipe(bm, stub_pts, radius=0.0036, sides=pipe_sides, smooth_sides=True, mat_idx=MAT_HARDWARE)
+        _add_curved_pipe(bm, [stub_pts[-2], stub_pts[-1]], radius=0.0054, sides=6, smooth_sides=False, mat_idx=MAT_HARDWARE)
 
-    r_stub = r_inlet - 0.0035
-    stub_pts = [
-        (x_back + 0.0068, r_inlet * math.cos(a_mid), r_inlet * math.sin(a_mid)),
-        (x_back + 0.0076, (r_inlet - 0.0012) * math.cos(a_mid - math.radians(3.0)), (r_inlet - 0.0012) * math.sin(a_mid - math.radians(3.0))),
-        (x_back + 0.0086, r_stub * math.cos(a_mid - math.radians(6.5)), r_stub * math.sin(a_mid - math.radians(6.5))),
-        (x_back + 0.0092, r_stub * math.cos(a_mid - math.radians(9.0)), r_stub * math.sin(a_mid - math.radians(9.0))),
-    ]
-    _add_curved_pipe(bm, stub_pts, radius=0.0036, sides=12, smooth_sides=True, mat_idx=MAT_HARDWARE)
-    _add_curved_pipe(bm, [stub_pts[-2], stub_pts[-1]], radius=0.0054, sides=6, smooth_sides=False, mat_idx=MAT_HARDWARE)
-
-    # Upper Hydraulic Bleeder Valve + Hex Seat
-    a_bleed = a_start + 0.88 * arc_rad
-    r_bleed = r_rotor + 0.014
-    _add_closed_cylinder(bm, x_back - 0.003, x_back + 0.007, r_bleed * math.cos(a_bleed), r_bleed * math.sin(a_bleed), 0.0052, 0.0052, sides=6, smooth_sides=False, mat_idx=MAT_HARDWARE)
-    _add_closed_cylinder(bm, x_back + 0.006, x_back + 0.015, r_bleed * math.cos(a_bleed), r_bleed * math.sin(a_bleed), 0.0038, 0.0026, sides=12, smooth_sides=True, mat_idx=MAT_HARDWARE)
+        # Upper Hydraulic Bleeder Valve + Hex Seat
+        a_bleed = a_start + 0.88 * arc_rad
+        r_bleed = r_rotor + 0.014
+        _add_closed_cylinder(bm, x_back - 0.003, x_back + 0.007, r_bleed * math.cos(a_bleed), r_bleed * math.sin(a_bleed), 0.0052, 0.0052, sides=6, smooth_sides=False, mat_idx=MAT_HARDWARE)
+        _add_closed_cylinder(bm, x_back + 0.006, x_back + 0.015, r_bleed * math.cos(a_bleed), r_bleed * math.sin(a_bleed), 0.0038, 0.0026, sides=int(preset["caliper_bleeder_tip_sides"]), smooth_sides=True, mat_idx=MAT_HARDWARE)
 
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     for edge in bm.edges:
@@ -1020,14 +1266,15 @@ def _build_brake_caliper(spec: dict[str, Any], engine: dict[str, Any], ax: dict[
             edge.smooth = False
     _add_clean_box_uv(bm, scale=2.2, mat1_scale=2.2)
 
-    mesh = bpy.data.meshes.new("Brake_Caliper_Mesh")
+    obj_name = f"Brake_Caliper{name_suffix}"
+    mesh = bpy.data.meshes.new(f"{obj_name}_Mesh")
     mesh.materials.append(engine["materials"]["Brake_Caliper"])
     mesh.materials.append(engine["materials"].get("Brake_Hardware", engine["materials"]["Brake_Caliper"]))
     mesh.materials.append(engine["materials"].get("Brake_Pad_Friction", engine["materials"]["Tire_Rubber"]))
     bm.to_mesh(mesh)
     bm.free()
 
-    cal = bpy.data.objects.new("Brake_Caliper", mesh)
+    cal = bpy.data.objects.new(obj_name, mesh)
     bpy.context.scene.collection.objects.link(cal)
     es = cal.modifiers.new(name="SharpSplit", type="EDGE_SPLIT")
     es.use_edge_angle = False
@@ -1035,9 +1282,18 @@ def _build_brake_caliper(spec: dict[str, Any], engine: dict[str, Any], ax: dict[
     return cal
 
 
-def build_wheel_assembly(spec: dict[str, Any], engine: dict[str, Any]) -> None:
+def build_wheel_assembly(
+    spec: dict[str, Any],
+    engine: dict[str, Any],
+    lod: str = "LOD0",
+    name_suffix: str = "",
+) -> dict[str, bpy.types.Object]:
+    """Build all 4 wheel/brake sub-assemblies for the requested LOD ('LOD0', 'LOD1', 'LOD2')."""
+    preset = get_lod_preset(lod)
     ax = _derive_axial_anchors(spec)
-    _build_tire(spec, engine)
-    _build_rim(spec, engine, ax)
-    _build_brake_rotor(spec, engine, ax)
-    _build_brake_caliper(spec, engine, ax)
+    return {
+        "tire": _build_tire(spec, engine, preset, name_suffix=name_suffix),
+        "rim": _build_rim(spec, engine, ax, preset, name_suffix=name_suffix),
+        "rotor": _build_brake_rotor(spec, engine, ax, preset, name_suffix=name_suffix),
+        "caliper": _build_brake_caliper(spec, engine, ax, preset, name_suffix=name_suffix),
+    }

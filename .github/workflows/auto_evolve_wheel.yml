@@ -1,4 +1,4 @@
-name: Auto-Evolve Parametric Wheel (15-Agent Zero-Regression)
+name: Auto-Evolve Parametric Wheel (15-Agent Zero-Regression + Multi-LOD Release)
 
 on:
   workflow_dispatch:
@@ -8,31 +8,37 @@ on:
         required: true
         default: "WHL-001"
         type: string
-      max_iterations:
-        description: "Kitne 15-Agent evolution rounds chalane hain"
+      asset_title:
+        description: "Commercial Listing Title (100% Unbranded / Trademark-Free)"
         required: true
-        default: "3"
+        default: "Forged 10-Spoke Sports Wheel & 6-Piston Brake Kit"
+        type: string
+      max_iterations:
+        description: "Evolution rounds (0 = Fast Direct Multi-LOD Commercial Build, 1-8 = 15-Agent Evolution)"
+        required: true
+        default: "0"
         type: choice
         options:
+          - "0"
           - "1"
           - "3"
           - "5"
           - "8"
       tex_size:
-        description: "PBR Texture Resolution (2048 fast, 4096 ultra)"
+        description: "PBR Texture Resolution (2048 fast, 4096 commercial release)"
         required: true
-        default: "2048"
+        default: "4096"
         type: choice
         options:
           - "2048"
           - "4096"
       start_from_evolved:
-        description: "Pichle auto-evolved champion se aage badhna hai? (Agar main newer hai toh auto-fresh hoga)"
+        description: "Load previous auto-evolved champion? (Unchecked = fresh main baseline)"
         required: false
-        default: true
+        default: false
         type: boolean
       upload_to_hf_vault:
-        description: "Winning Champion ko Hugging Face Dataset Vault (apex-forge-vault) mein auto-reupdate karo?"
+        description: "Upload verified Commercial Release Pack to Hugging Face Vault (apex-forge-vault)?"
         required: false
         default: true
         type: boolean
@@ -55,12 +61,17 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Resolve Baseline vs Previous Evolved Champion (Smart Timestamp Sync)
+      - name: Resolve Inputs & Baseline vs Evolved Champion (Smart Timestamp Sync)
         id: load_state
         env:
+          PART_CODE: ${{ inputs.part_code }}
           START_FROM_EVOLVED: ${{ inputs.start_from_evolved }}
         run: |
           set -euo pipefail
+          SAFE_CODE=$(printf '%s' "$PART_CODE" | tr -cd 'A-Za-z0-9_-')
+          SAFE_CODE="${SAFE_CODE:-WHL-001}"
+          echo "safe_code=$SAFE_CODE" >> "$GITHUB_OUTPUT"
+
           BRANCH="auto-evolved-wheel"
           FORCE_SYNC=0
 
@@ -106,15 +117,35 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Preflight Syntax Check (All Python Files)
+      - name: Preflight Syntax & JSONL Validation
         run: |
           set -euo pipefail
           python -m py_compile \
             parts/wheel_engine.py \
             parts/wheel_design.py \
+            scripts/package_release.py \
             scripts/agent_council_15.py \
             scripts/auto_evolve_wheel.py
-          echo "Preflight Python syntax check PASSED."
+
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          mem = Path("memory/defect_registry.jsonl")
+          if not mem.is_file():
+              raise SystemExit("Missing memory/defect_registry.jsonl")
+          lines = [ln.strip() for ln in mem.read_text(encoding="utf-8").splitlines() if ln.strip()]
+          if not lines:
+              raise SystemExit("memory/defect_registry.jsonl is empty")
+          for idx, ln in enumerate(lines, start=1):
+              try:
+                  obj = json.loads(ln)
+              except json.JSONDecodeError as exc:
+                  raise SystemExit(f"Invalid JSON on line {idx} of memory/defect_registry.jsonl: {exc}") from exc
+              if not isinstance(obj, dict):
+                  raise SystemExit(f"Line {idx} of memory/defect_registry.jsonl must be a JSON object")
+          print(f"Preflight PASSED: Python syntax clean & {len(lines)} valid JSONL memory rules.")
+          PY
 
       - name: Cache Official Blender 4.2.0 LTS
         uses: actions/cache@v4
@@ -141,7 +172,7 @@ jobs:
           sudo ln -sf "$BLENDER_DIR/blender" /usr/local/bin/blender
           blender --version
 
-      - name: Run 15-Agent Autonomous Self-Evolving Wheel Factory
+      - name: Build Multi-LOD Wheel (Direct or 15-Agent Evolution)
         env:
           GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY || secrets.GEMINI_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
@@ -149,24 +180,150 @@ jobs:
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
           COHERE_API_KEY: ${{ secrets.COHERE_API_KEY }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
-          PART_CODE: ${{ inputs.part_code }}
+          SAFE_CODE: ${{ steps.load_state.outputs.safe_code }}
           MAX_ITERS: ${{ inputs.max_iterations }}
           TEX_SIZE: ${{ inputs.tex_size }}
           HF_VAULT: ${{ inputs.upload_to_hf_vault && 'apex-forge-vault' || '' }}
         run: |
           set -euo pipefail
-          SAFE_CODE=$(printf '%s' "$PART_CODE" | tr -cd 'A-Za-z0-9_-')
-          SAFE_CODE="${SAFE_CODE:-WHL-001}"
-          python -u scripts/auto_evolve_wheel.py \
-            --engine parts/wheel_engine.py \
-            --design parts/wheel_design.py \
-            --memory memory/defect_registry.jsonl \
-            --out-dir output_champion \
+          rm -rf output_champion output_release
+          mkdir -p output_champion
+
+          if [ "$MAX_ITERS" = "0" ]; then
+            echo "max_iterations=0 -> Running direct Multi-LOD (LOD0+LOD1+LOD2) commercial build & 17/19/21 fuzz audit..."
+            cp parts/wheel_design.py output_champion/champion_wheel_design.py
+            cp memory/defect_registry.jsonl output_champion/defect_registry.jsonl
+            blender --background --factory-startup --python-exit-code 1 \
+              --python parts/wheel_engine.py -- \
+              --design parts/wheel_design.py \
+              --out-dir output_champion \
+              --hero-size 19 \
+              --fuzz-all-sizes \
+              --tex-size "$TEX_SIZE" \
+              --lods LOD0,LOD1,LOD2
+          else
+            echo "max_iterations=$MAX_ITERS -> Running 15-Agent Autonomous Self-Evolving Wheel Factory..."
+            python -u scripts/auto_evolve_wheel.py \
+              --engine parts/wheel_engine.py \
+              --design parts/wheel_design.py \
+              --memory memory/defect_registry.jsonl \
+              --out-dir output_champion \
+              --part-code "$SAFE_CODE" \
+              --hf-vault-name "$HF_VAULT" \
+              --max-iterations "$MAX_ITERS" \
+              --max-minutes 70 \
+              --tex-size "$TEX_SIZE"
+
+            if [ ! -f output_champion/lods/champion_wheel_all_lods.blend ] || \
+               [ ! -f output_champion/lods/LOD1_GameReady/champion_wheel_LOD1.glb ] || \
+               [ ! -f output_champion/lods/LOD2_Mobile/champion_wheel_LOD2.glb ]; then
+              echo "Ensuring complete Multi-LOD outputs on winning champion design..."
+              WIN_DESIGN="output_champion/champion_wheel_design.py"
+              if [ ! -f "$WIN_DESIGN" ]; then
+                WIN_DESIGN="parts/wheel_design.py"
+              fi
+              blender --background --factory-startup --python-exit-code 1 \
+                --python parts/wheel_engine.py -- \
+                --design "$WIN_DESIGN" \
+                --out-dir output_champion \
+                --hero-size 19 \
+                --fuzz-all-sizes \
+                --tex-size "$TEX_SIZE" \
+                --lods LOD0,LOD1,LOD2
+            fi
+          fi
+
+      - name: Package Hard-Gated Commercial Multi-LOD Release Pack
+        id: package_release
+        env:
+          SAFE_CODE: ${{ steps.load_state.outputs.safe_code }}
+          ASSET_TITLE: ${{ inputs.asset_title }}
+        run: |
+          set -euo pipefail
+          python -u scripts/package_release.py \
+            --source-dir output_champion \
+            --out-dir output_release \
             --part-code "$SAFE_CODE" \
-            --hf-vault-name "$HF_VAULT" \
-            --max-iterations "$MAX_ITERS" \
-            --max-minutes 70 \
-            --tex-size "$TEX_SIZE"
+            --asset-title "$ASSET_TITLE"
+
+      - name: Publish Release Summary to GitHub Actions Job Summary
+        if: success()
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          m = json.loads(Path("output_release/release_manifest.json").read_text(encoding="utf-8"))
+          lod_tris = m.get("lod_tris", {})
+          lod_scores = m.get("lod_scores", {})
+          lines = [
+              f"## Commercial Release Ready: `{m['part_code']}`",
+              f"**Title:** {m['asset_title']}  ",
+              f"**ETRTO Spec:** `{m['spec']}` | **Math Score:** `{m['math_score']}/100` | **Textures:** `{m['texture_tier']} PBR`",
+              "",
+              "| LOD | Math Score | Tris (1 Wheel) | Tris (4 Wheels) |",
+              "|---|---:|---:|---:|",
+          ]
+          for lod in ("LOD0", "LOD1", "LOD2"):
+              if lod in lod_tris:
+                  t = int(lod_tris[lod])
+                  lines.append(f"| **{lod}** | `{lod_scores.get(lod, 0)}/100` | `{t:,}` | `{t * 4:,}` |")
+          lines.extend([
+              "",
+              f"- **Buyer ZIP:** `{m['zip_file']}` (`{m['zip_size_human']}`, `{m['zip_members']}` files, CRC-32 verified)",
+              f"- **SHA-256:** `{m['zip_sha256']}`",
+              f"- **Previews Generated:** `{len(m.get('previews', {}))}` PNGs (check `07_LOD1` & `08_LOD2` visually)",
+          ])
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_path:
+              with open(summary_path, "a", encoding="utf-8") as fh:
+                  fh.write("\n".join(lines) + "\n")
+          print("\n".join(lines))
+          PY
+
+      - name: Upload Commercial Release Pack Artifact (ZIP + Previews + Listing Copy)
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: commercial-release-${{ steps.load_state.outputs.safe_code }}
+          path: output_release/
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Upload Commercial Release Pack to Hugging Face Vault
+        if: success() && inputs.upload_to_hf_vault
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          SAFE_CODE: ${{ steps.load_state.outputs.safe_code }}
+          HF_VAULT: apex-forge-vault
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import os
+          from huggingface_hub import HfApi
+
+          token = os.environ.get("HF_TOKEN", "").strip()
+          if not token:
+              print("HF_TOKEN secret is not set; skipping Hugging Face Vault release upload.")
+              raise SystemExit(0)
+
+          part_code = os.environ["SAFE_CODE"]
+          vault = os.environ["HF_VAULT"]
+          api = HfApi(token=token)
+          username = api.whoami()["name"]
+          repo_id = f"{username}/{vault}"
+          api.create_repo(repo_id=repo_id, repo_type="dataset", exist_ok=True)
+          api.upload_folder(
+              folder_path="output_release",
+              path_in_repo=f"releases/wheels/{part_code}",
+              repo_id=repo_id,
+              repo_type="dataset",
+              commit_message=f"release({part_code}): upload verified Multi-LOD commercial pack",
+          )
+          print(f"Uploaded output_release -> https://huggingface.co/datasets/{repo_id}/tree/main/releases/wheels/{part_code}")
+          PY
 
       - name: Commit Winning Champion & Updated Defect Memory (History-Preserving)
         if: success()
@@ -191,7 +348,7 @@ jobs:
               git checkout -b "$BRANCH"
             fi
             mkdir -p parts memory
-            if [ "$EXISTS" -eq 0 ] || [ "${FORCE_SYNC:-0}" = "1" ] || [ -f output_champion/promoted.flag ]; then
+            if [ -f output_champion/champion_wheel_design.py ] && { [ "$EXISTS" -eq 0 ] || [ "${FORCE_SYNC:-0}" = "1" ] || [ -f output_champion/promoted.flag ]; }; then
               cp output_champion/champion_wheel_design.py parts/wheel_design.py
             fi
             if [ -f output_champion/defect_registry.jsonl ]; then
@@ -209,11 +366,11 @@ jobs:
             echo "Baseline remained undefeated and memory unchanged; branch $BRANCH untouched."
           fi
 
-      - name: Upload Champion Wheel Pack (.blend, .fbx, .glb, _webp.glb + 2x2 Contact Sheet & Renders)
+      - name: Upload Raw Champion Debug Pack (Always)
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: champion-wheel-${{ inputs.part_code }}
+          name: champion-wheel-${{ steps.load_state.outputs.safe_code || 'WHL-001' }}
           path: output_champion/
           retention-days: 14
           if-no-files-found: warn

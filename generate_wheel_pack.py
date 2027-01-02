@@ -99,7 +99,7 @@ class WheelProfile:
     spoke_depth_hub_s_mm: float = 12.0  # Front face 25.5
     spoke_depth_rim_s_mm: float = 11.0
     spoke_branch_deg: float = 26.5      # Interlocking 10-Y diamond mesh
-    spoke_rim_embed_mm: float = 2.5
+    spoke_rim_embed_mm: float = 4.5
     # LOCKED 2-PIECE BIG BRAKE PARAMETERS
     rotor_dia_mm: float = 380.0
     rotor_thickness_mm: float = 36.0

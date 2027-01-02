@@ -1,0 +1,39 @@
+name: Zero-Guess Wheel CAD Build & Audit
+
+on:
+  push:
+    branches: [ "main", "master" ]
+  workflow_dispatch:
+
+jobs:
+  build-and-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Install OpenCASCADE Runtime Libs (Ubuntu 24.04)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgl1 libglu1-mesa libxrender1 libxi6
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install CAD & Audit Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install build123d trimesh scipy pillow numpy matplotlib
+
+      - name: Build 3-Size Stress Pack & Run Physics/Visual Audits
+        run: |
+          python generate_wheel_pack.py
+
+      - name: Upload Verified Models, Renders & Audit Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wheel-pack-v2-outputs
+          path: build_outputs/

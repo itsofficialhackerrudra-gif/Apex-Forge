@@ -1,5 +1,5 @@
 """
-Zero-Guess Forged Interlocking 10-Y Mesh Wheel + Asymmetric 3D Tire + 2-Piece Big Brake Kit (v4.2)
+Zero-Guess Forged Interlocking 10-Y Mesh Wheel + Asymmetric 3D Tire + 2-Piece Big Brake Kit (v4.3)
 CAD Internal Coordinate System (mm):
   Origin (0, 0, 0) = Wheel Hub Mounting Face Center
   +X = Outboard (spokes side) | -X = Inboard (brake/suspension side)
@@ -14,6 +14,7 @@ from itertools import combinations
 from pathlib import Path
 import json
 import math
+import struct
 import sys
 from typing import Dict, Any, List, Tuple
 
@@ -337,7 +338,6 @@ def make_forged_beam(
 
 def build_rim(spec: WheelProfile, m: Dict[str, float]):
     """Forged Interlocking 10-Y Mesh Rim: 20 rim tips, 3-step lip, 5 CNC hub pockets, flush Y-gussets."""
-    # A. 3-Step Machined Forged Barrel (crisp outboard lip undercut + ETRTO J-flange)
     barrel_pts = [
         (m["x_in_lip"] + 1.5, m["r_barrel_in"]),
         (m["x_out_lip"] - 1.8, m["r_barrel_in"]),
@@ -358,7 +358,6 @@ def build_rim(spec: WheelProfile, m: Dict[str, float]):
         (m["x_in_lip"], m["r_barrel_in"] + 1.5),
     ]
 
-    # B. Sculpted Forged Hub Boss
     r_hub = spec.hub_outer_radius_mm
     x_hub = spec.hub_pad_thickness_mm
     hub_pts = [
@@ -395,7 +394,7 @@ def build_rim(spec: WheelProfile, m: Dict[str, float]):
         t = (r_val - r_a) / (r_b - r_a)
         return x_a + (x_b - x_a) * t
 
-    # C. Tier 1: Primary 5-Y Mesh (0, 72, ...) — flared forged Y-gusset completely encloses branch roots
+    # Tier 1: Primary 5-Y Mesh (0, 72, ...)
     r0_p = m["r_spoke_start_p"]
     x0_p = m["x_spoke_center_hub_p"]
     x1_p = m["x_spoke_center_rim_p"]
@@ -412,7 +411,6 @@ def build_rim(spec: WheelProfile, m: Dict[str, float]):
         )
 
         for sign in (-1.0, 1.0):
-            # At r=93.0, +-3.8 deg => center=6.16 mm, half_w=5.90 mm -> inner=+0.26, outer=12.06 < stem 12.39
             rad_r = math.radians(base_deg + sign * 3.8)
             rad_t = math.radians(base_deg + sign * b_deg)
             p_root = Vector(x_rt_p, r_root * math.cos(rad_r), r_root * math.sin(rad_r))
@@ -421,7 +419,7 @@ def build_rim(spec: WheelProfile, m: Dict[str, float]):
                 make_forged_beam(p_root, p_tip, 11.8, spec.spoke_depth_hub_p_mm - 0.8, 12.0, spec.spoke_depth_rim_p_mm)
             )
 
-    # D. Tier 2: Secondary Recessed 5-Y Mesh (36, 108, ...) — interlocking 3D depth plane
+    # Tier 2: Secondary Recessed 5-Y Mesh (36, 108, ...)
     r0_s = m["r_spoke_start_s"]
     x0_s = m["x_spoke_center_hub_s"]
     x1_s = m["x_spoke_center_rim_s"]
@@ -438,7 +436,6 @@ def build_rim(spec: WheelProfile, m: Dict[str, float]):
         )
 
         for sign in (-1.0, 1.0):
-            # At r=93.0, +-3.8 deg => center=6.16 mm, half_w=5.50 mm -> inner=+0.66, outer=11.66 < stem 11.84
             rad_r = math.radians(base_deg + sign * 3.8)
             rad_t = math.radians(base_deg + sign * b_deg)
             p_root = Vector(x_rt_s, r_root * math.cos(rad_r), r_root * math.sin(rad_r))
@@ -447,7 +444,7 @@ def build_rim(spec: WheelProfile, m: Dict[str, float]):
                 make_forged_beam(p_root, p_tip, 11.0, spec.spoke_depth_hub_s_mm - 0.6, 11.2, spec.spoke_depth_rim_s_mm)
             )
 
-    # E. Center Bore, 5x112 Lug Holes & 5 Sculpted CNC Weight-Reduction Hub Pockets
+    # Center Bore, 5x112 Lug Holes & 5 Sculpted CNC Weight-Reduction Hub Pockets
     lug_start_deg = 360.0 / (2.0 * spec.lug_count)
     with BuildPart() as cuts_bp:
         with BuildSketch(plane_yz(-2.0)):
@@ -469,7 +466,6 @@ def build_rim(spec: WheelProfile, m: Dict[str, float]):
                 Circle((spec.lug_bore_dia_mm / 2.0) + 1.5)
         extrude(amount=8.0)
 
-    # 5 Forged Triangular Weight-Reduction Pockets on Hub Face between Lug Bolts (0, 72, ...)
     pocket_cutters = []
     with BuildPart() as pkt_bp:
         with BuildSketch(plane_yz(spec.hub_pad_thickness_mm - 4.5)):
@@ -605,7 +601,7 @@ def compute_tire_profile_loop(
     add_pt(m["x_out_lip"] + 3.0, r_flange + 6.5, 1)
     add_pt(m["x_out_lip"] + 1.5, r_flange + 11.5, 1)
 
-    # 2. Outboard curved sidewall terminating cleanly into exact shoulder (x_mid + x_sh_abs, r_sh_end)
+    # 2. Outboard curved sidewall terminating cleanly into exact shoulder
     r_s0 = r_flange + 13.5
     n_sw = 15
     for k in range(n_sw):
@@ -675,7 +671,7 @@ def build_tire_envelope_cad(spec: WheelProfile, m: Dict[str, float]):
 def build_tire_3d_tread_mesh(spec: WheelProfile, m: Dict[str, float]) -> trimesh.Trimesh:
     """
     Topologically Guaranteed 100% Watertight 3D Performance Tire Mesh (Michelin PS4S Asymmetric Pattern):
-      - Built from exact shared ETRTO profile loop (360 x 114 structured toroidal manifold)
+      - NaN-safe clamped fractional powers (np.maximum(..., 0.0))
       - 4 Asymmetric Rain Channels + Sweeping Shoulder Lugs + Staggered Center Notches + 54 Sidewall Buttresses
     """
     x_mid = m["x_rim_mid"]
@@ -683,13 +679,13 @@ def build_tire_3d_tread_mesh(spec: WheelProfile, m: Dict[str, float]) -> trimesh
     px, pr, pz = compute_tire_profile_loop(spec, m)
     n_prof = len(px)
 
-    n_theta = 360
+    n_theta = 320
     theta = np.linspace(0.0, 2.0 * math.pi, n_theta, endpoint=False)
     th_grid = theta[:, None]
     x_grid = np.broadcast_to(px[None, :], (n_theta, n_prof)).copy()
     r_grid = np.broadcast_to(pr[None, :], (n_theta, n_prof)).copy()
 
-    # Asymmetric Performance Tread Carving (Strictly inward: dR <= 0.0 -> zero envelope inflation)
+    # Asymmetric Performance Tread Carving (Strictly inward: dR <= 0.0, strictly finite)
     tread_mask = pz == 2
     u_tr = (px[tread_mask] - x_mid) / half_tread
     u_g = u_tr[None, :]
@@ -709,19 +705,19 @@ def build_tire_3d_tread_mesh(spec: WheelProfile, m: Dict[str, float]) -> trimesh
     for uc, hw_c, bev_c, d_c in channels:
         depth = np.maximum(depth, d_c * smooth_slot(u_g - uc, hw_c, bev_c))
 
-    # B. Outer Shoulder Sweeping Lateral Lugs + Alternating Sub-Notches (wrapping shoulder)
+    # B. Outer Shoulder Sweeping Lateral Lugs + Alternating Sub-Notches (NaN-SAFE clamp)
     n_pitches = 42
     out_zone = np.clip((u_g - 0.54) / 0.06, 0.0, 1.0) * np.clip((1.05 - u_g) / 0.03, 0.0, 1.0)
-    phase_out = (th_grid * n_pitches / (2.0 * math.pi) - 0.65 * (u_g - 0.54) ** 1.25) % 1.0 - 0.5
+    phase_out = (th_grid * n_pitches / (2.0 * math.pi) - 0.65 * np.maximum(u_g - 0.54, 0.0) ** 1.25) % 1.0 - 0.5
     depth = np.maximum(depth, 5.2 * smooth_slot(phase_out, 0.11, 0.075) * out_zone)
 
     phase_out_sub = (phase_out + 0.5) % 1.0 - 0.5
     out_sub_zone = np.clip((u_g - 0.74) / 0.06, 0.0, 1.0) * np.clip((1.05 - u_g) / 0.03, 0.0, 1.0)
     depth = np.maximum(depth, 3.6 * smooth_slot(phase_out_sub, 0.075, 0.065) * out_sub_zone)
 
-    # C. Inner Shoulder High-Drainage Angled Grooves
+    # C. Inner Shoulder High-Drainage Angled Grooves (NaN-SAFE clamp)
     in_zone = np.clip((-0.56 - u_g) / 0.06, 0.0, 1.0) * np.clip((1.05 + u_g) / 0.03, 0.0, 1.0)
-    phase_in = (th_grid * n_pitches / (2.0 * math.pi) + 0.5 + 0.70 * (-0.56 - u_g) ** 1.20) % 1.0 - 0.5
+    phase_in = (th_grid * n_pitches / (2.0 * math.pi) + 0.5 + 0.70 * np.maximum(-0.56 - u_g, 0.0) ** 1.20) % 1.0 - 0.5
     depth = np.maximum(depth, 5.2 * smooth_slot(phase_in, 0.115, 0.075) * in_zone)
 
     # D. Outer-Intermediate Rib Angled Notches
@@ -753,6 +749,9 @@ def build_tire_3d_tread_mesh(spec: WheelProfile, m: Dict[str, float]) -> trimesh
     y_grid = r_grid * np.cos(th_grid)
     z_grid = r_grid * np.sin(th_grid)
     verts = np.stack([x_grid, y_grid, z_grid], axis=-1).reshape(-1, 3)
+
+    if not np.all(np.isfinite(verts)):
+        raise ValueError("Procedural Tire mesh generation produced non-finite (NaN/Inf) vertices")
 
     ii = np.arange(n_theta, dtype=np.int64)[:, None]
     jj = np.arange(n_prof, dtype=np.int64)[None, :]
@@ -845,7 +844,6 @@ def build_brake_rotor_disc(spec: WheelProfile, m: Dict[str, float]):
             make_face()
         revolve(axis=Axis.X, revolution_arc=360)
 
-    # 36 Internal Radial Cooling Vanes at 0, 10, 20, ... deg (3.0 mm wide)
     vane_x0 = x_in + 12.0
     vane_len = (x_out - 12.0) - vane_x0
     with BuildPart() as vane_bp:
@@ -862,7 +860,6 @@ def build_brake_rotor_disc(spec: WheelProfile, m: Dict[str, float]):
         extrude(amount=vane_len)
     vanes = [vane_bp.part.rotate(Axis.X, k * 10.0) for k in range(36)]
 
-    # 18 Sweeping Curved Arcs x 5 Holes = 90 Dense Cross-Drilled Holes (>= 3.29 mm clear of all 36 vanes)
     r_h_min = r_chan_in + 12.0
     r_h_max = r_rotor - 13.5
     hole_radii = np.linspace(r_h_min, r_h_max, 5)
@@ -904,7 +901,6 @@ def build_brake_caliper(spec: WheelProfile, m: Dict[str, float]):
     r_br = m["r_cal_bridge_in"]
     r_out0 = m["r_cal_outer"]
 
-    # 9-Station Tapered Curved Monoblock Body (Flat center [-21..+21] guarantees zero piston/bolt overhang)
     stations = [
         (-32.0, 9.0, 5.5),
         (-26.5, 3.5, 2.0),
@@ -951,7 +947,6 @@ def build_brake_caliper(spec: WheelProfile, m: Dict[str, float]):
 
     cal_body = cal_loft_bp.part
 
-    # 6 Chamfered Sculpted Piston Domes at +-15.0 deg (max angular reach 19.35 deg < 21.0 deg flat zone)
     r_pist = m["r_rotor"] - 25.0
     piston_solids = []
     for deg in (-15.0, 0.0, 15.0):
@@ -978,7 +973,6 @@ def build_brake_caliper(spec: WheelProfile, m: Dict[str, float]):
             loft(ruled=True)
         piston_solids.append(pi_bp.part)
 
-    # 2 Rounded Pill-Shaped Rear Radial Mounting Lugs seated strictly inside flat inboard face
     ear_solids, ear_holes = [], []
     ear_x0 = x_in_b0 + 4.5
     ear_thick = (x_in_i - 1.0) - ear_x0
@@ -1012,7 +1006,6 @@ def build_brake_caliper(spec: WheelProfile, m: Dict[str, float]):
             extrude(amount=ear_thick + 4.0)
         ear_holes.append(eh_bp.part)
 
-    # Clean Top Pad-Inspection Window Cutout
     x_win_in = m["x_disc_in"] - 2.5
     x_win_out = m["x_disc_out"] + 2.5
     with BuildPart() as win_bp:
@@ -1131,8 +1124,17 @@ def exact_min_distance(shape_a, shape_b) -> float:
 
 
 def audit_procedural_tire_mesh(tire_mesh: trimesh.Trimesh, m: Dict[str, float]) -> Dict[str, Any]:
-    """Direct geometric audit on the 3D carved tire mesh (watertight, winding, rim flange clearance)."""
+    """Direct geometric audit on the 3D carved tire mesh (finite check, watertight, winding, flange clearance)."""
     v = tire_mesh.vertices
+    if not np.all(np.isfinite(v)):
+        return {
+            "tire_3d_pass": False,
+            "errors": ["Procedural Tire mesh contains NaN/Inf vertices"],
+            "bead_min_r_mm": None,
+            "sidewall_flange_margin_mm": None,
+            "winding_consistent": False,
+        }
+
     r = np.hypot(v[:, 1], v[:, 2])
     x = v[:, 0]
     overhang = (x > m["x_bead_out"] + 0.05) | (x < m["x_bead_in"] - 0.05)
@@ -1250,7 +1252,7 @@ def run_physics_audit(
 
 
 # =============================================================================
-# 4. HOLE-FREE MESH CLEANER, METER-SCALE Y-UP GLB & STUDIO VISUAL AUDITS
+# 4. HOLE-FREE MESH CLEANER, STRICT GLB VALIDATOR & STUDIO VISUAL AUDITS
 # =============================================================================
 PART_STYLES = {
     "Rim":              {"rgb": (0.64, 0.55, 0.43), "metal": 0.92, "rough": 0.25, "tex": "forged",  "group": "Rotating_Wheel_Assembly",     "cut": "#b07d2b"},
@@ -1285,7 +1287,7 @@ def clean_cad_mesh(raw_mesh: trimesh.Trimesh) -> trimesh.Trimesh:
     return mesh
 
 
-def generate_pbr_textures(kind: str, rgb: Tuple[float, float, float], metal: float, rough: float, size: int = 512):
+def generate_pbr_textures(kind: str, rgb: Tuple[float, float, float], metal: float, rough: float, size: int = 256):
     rng = np.random.default_rng(42)
     base = np.zeros((size, size, 3), dtype=np.float32)
     base[..., 0], base[..., 1], base[..., 2] = rgb
@@ -1310,8 +1312,8 @@ def generate_pbr_textures(kind: str, rgb: Tuple[float, float, float], metal: flo
         rough_map = np.clip(rough_map + grain * 2.0, 0.72, 0.96)
     elif kind == "carbon":
         yy, xx = np.mgrid[0:size, 0:size]
-        weave = (((xx // 6 + yy // 6) % 2) * 2 - 1).astype(np.float32)
-        diag = (((xx // 3 - yy // 3) % 4) < 2).astype(np.float32) * 0.055
+        weave = (((xx // 4 + yy // 4) % 2) * 2 - 1).astype(np.float32)
+        diag = (((xx // 2 - yy // 2) % 4) < 2).astype(np.float32) * 0.055
         base = np.clip(base + weave[..., None] * 0.035 + diag[..., None], 0.04, 0.45)
         rough_map = np.clip(rough_map - weave * 0.07, 0.16, 0.58)
     elif kind == "anodize":
@@ -1332,14 +1334,15 @@ def generate_pbr_textures(kind: str, rgb: Tuple[float, float, float], metal: flo
 
 
 def compute_smooth_split_normals(welded: trimesh.Trimesh, crease_deg: float = 36.0) -> np.ndarray:
-    """Auto-Smooth (36 deg) vertex normals: silky curves + crisp forged creases."""
+    """Auto-Smooth (36 deg) unit vertex normals: guaranteed finite and unit-length for glTF 2.0."""
     vf = welded.vertex_faces
-    fn = welded.face_normals.astype(np.float32)
-    fa = welded.area_faces.astype(np.float32)
+    fn = np.nan_to_num(welded.face_normals.astype(np.float32), nan=0.0, posinf=0.0, neginf=0.0)
+    fa = np.nan_to_num(welded.area_faces.astype(np.float32), nan=0.0, posinf=0.0, neginf=0.0)
     faces = welded.faces
     cos_thresh = math.cos(math.radians(crease_deg))
     n_faces = len(faces)
     out = np.empty((n_faces, 3, 3), dtype=np.float32)
+    unit_z = np.array([0.0, 0.0, 1.0], dtype=np.float32)
 
     chunk = 8000
     for s in range(0, n_faces, chunk):
@@ -1356,7 +1359,9 @@ def compute_smooth_split_normals(welded: trimesh.Trimesh, crease_deg: float = 36
         summed = np.sum(n_nbr * (w_nbr * mask)[..., None], axis=2)
         norms = np.linalg.norm(summed, axis=-1, keepdims=True)
         fallback = np.broadcast_to(fn[s:e, None, :], summed.shape)
-        out[s:e] = np.where(norms > 1e-8, summed / np.maximum(norms, 1e-8), fallback)
+        res = np.where(norms > 1e-8, summed / np.maximum(norms, 1e-8), fallback)
+        res_len = np.linalg.norm(res, axis=-1, keepdims=True)
+        out[s:e] = np.where(res_len > 1e-8, res / np.maximum(res_len, 1e-8), unit_z)
 
     return out.reshape(-1, 3)
 
@@ -1364,7 +1369,7 @@ def compute_smooth_split_normals(welded: trimesh.Trimesh, crease_deg: float = 36
 def make_studio_pbr_mesh(
     welded: trimesh.Trimesh, name: str, st: Dict[str, Any], r_rotor_mm: float
 ) -> trimesh.Trimesh:
-    """Builds meter-scale Y-Up glTF mesh with Auto-Smooth 36-deg normals, clean UVs & PBR maps."""
+    """Builds meter-scale Y-Up glTF mesh with strict finite/unit-normal guards & compact PBR maps."""
     tri_verts_mm = welded.vertices[welded.faces].reshape(-1, 3)
     tri_faces = np.arange(len(tri_verts_mm), dtype=np.int64).reshape(-1, 3)
     vert_normals_cad = compute_smooth_split_normals(welded, crease_deg=36.0)
@@ -1384,7 +1389,15 @@ def make_studio_pbr_mesh(
     tri_verts_m = (tri_verts_mm @ GLTF_ROT_MAT.T) * 0.001
     vert_normals_gltf = (vert_normals_cad @ GLTF_ROT_MAT.T).astype(np.float32)
 
-    albedo_img, mr_img = generate_pbr_textures(st["tex"], st["rgb"], st["metal"], st["rough"])
+    if not (
+        np.all(np.isfinite(tri_verts_m))
+        and np.all(np.isfinite(vert_normals_gltf))
+        and np.all(np.isfinite(uv))
+    ):
+        raise ValueError(f"Non-finite vertex/normal/UV data detected in mesh '{name}'")
+
+    tex_size = 512 if st["tex"] == "lathe" else 256
+    albedo_img, mr_img = generate_pbr_textures(st["tex"], st["rgb"], st["metal"], st["rough"], size=tex_size)
     visual = trimesh.visual.TextureVisuals(
         uv=uv,
         material=PBRMaterial(
@@ -1404,13 +1417,37 @@ def make_studio_pbr_mesh(
     )
 
 
+def validate_glb_strict(glb_path: Path) -> Dict[str, Any]:
+    """Strict RFC-8259 / glTF 2.0 binary header & JSON chunk check (rejects NaN/Infinity immediately)."""
+    raw = glb_path.read_bytes()
+    if len(raw) < 20:
+        raise ValueError(f"GLB file too small: {glb_path}")
+    magic, version, total_len = struct.unpack_from("<4sII", raw, 0)
+    if magic != b"glTF" or version != 2 or total_len != len(raw):
+        raise ValueError(f"Invalid GLB header in {glb_path}")
+    chunk_len, chunk_type = struct.unpack_from("<I4s", raw, 12)
+    if chunk_type != b"JSON":
+        raise ValueError(f"First GLB chunk is not JSON in {glb_path}")
+
+    def _reject_constant(val: str):
+        raise ValueError(f"Illegal non-standard JSON constant '{val}' in {glb_path}")
+
+    gltf_json = json.loads(raw[20 : 20 + chunk_len].decode("utf-8"), parse_constant=_reject_constant)
+    return {
+        "glb_valid_json": True,
+        "glb_size_mb": round(len(raw) / (1024.0 * 1024.0), 2),
+        "meshes": len(gltf_json.get("meshes", [])),
+        "materials": len(gltf_json.get("materials", [])),
+    }
+
+
 def export_meshes_and_glb(
     cad_parts: Dict[str, Any],
     tire_mesh_3d: trimesh.Trimesh,
     out_dir: Path,
     profile_name: str,
     r_rotor_mm: float,
-) -> Dict[str, trimesh.Trimesh]:
+) -> Tuple[Dict[str, trimesh.Trimesh], Dict[str, Any]]:
     stl_dir = out_dir / "stl_parts"
     stl_dir.mkdir(parents=True, exist_ok=True)
     welded_meshes: Dict[str, trimesh.Trimesh] = {}
@@ -1434,14 +1471,16 @@ def export_meshes_and_glb(
         pbr_mesh = make_studio_pbr_mesh(welded, name, st, r_rotor_mm)
         scene.add_geometry(pbr_mesh, node_name=name, geom_name=name, parent_node_name=st["group"])
 
-    scene.export(str(out_dir / f"{profile_name}.glb"))
+    glb_path = out_dir / f"{profile_name}.glb"
+    scene.export(str(glb_path))
+    glb_check = validate_glb_strict(glb_path)
 
     all_solids = []
     for shape in cad_parts.values():
         all_solids.extend(shape.solids())
     export_step(Compound(children=all_solids), str(out_dir / f"{profile_name}.step"))
 
-    return welded_meshes
+    return welded_meshes, glb_check
 
 
 def save_xray_cutaway(
@@ -1474,7 +1513,7 @@ def save_xray_cutaway(
     ax.set_xlabel("Axial X (mm)  [<-- Inboard (-X) | Outboard (+X) -->]")
     ax.set_ylabel("Radial Y (mm)")
     ax.set_title(
-        f"v4.2 X-Ray Cross-Section (Z=0): {title}\n"
+        f"v4.3 X-Ray Cross-Section (Z=0): {title}\n"
         f"Radial Clr: {m['radial_clearance']:.1f} mm | Axial Clr: {m['axial_clearance']:.1f} mm"
     )
     ax.grid(True, linestyle=":", alpha=0.55)
@@ -1573,7 +1612,7 @@ def save_4view_renders(
     render_shaded_view(axes[1, 0], meshes, center + np.array([-860, 540, 400]), center, r_view, "3. Back / Inboard (90-Hole Rotor & Caliper)")
     render_shaded_view(axes[1, 1], meshes, cal_target + np.array([250, 180, 250]), cal_target, 150.0, "4. Caliper, Sweeping Holes & Tread Zoom")
 
-    fig.suptitle(f"v4.2 Studio Visual Inspection: {profile_name}", fontsize=13, fontweight="bold")
+    fig.suptitle(f"v4.3 Studio Visual Inspection: {profile_name}", fontsize=13, fontweight="bold")
     plt.tight_layout()
     plt.savefig(str(out_path))
     plt.close(fig)
@@ -1591,10 +1630,10 @@ def main():
 
     build_root = Path("build_outputs")
     build_root.mkdir(exist_ok=True)
-    full_report: Dict[str, Any] = {"version": "v4.2", "all_sizes_passed": True, "profiles": {}}
+    full_report: Dict[str, Any] = {"version": "v4.3", "all_sizes_passed": True, "profiles": {}}
 
     for spec in stress_pack:
-        print(f"\n=== Building & Auditing v4.2 {spec.profile_name} ===")
+        print(f"\n=== Building & Auditing v4.3 {spec.profile_name} ===")
         prof_dir = build_root / spec.profile_name
         prof_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1622,7 +1661,9 @@ def main():
 
         tire_mesh_3d = build_tire_3d_tread_mesh(spec, m)
         physics = run_physics_audit(cad_parts, tire_mesh_3d, spec, m)
-        welded_meshes = export_meshes_and_glb(cad_parts, tire_mesh_3d, prof_dir, spec.profile_name, m["r_rotor"])
+        welded_meshes, glb_check = export_meshes_and_glb(
+            cad_parts, tire_mesh_3d, prof_dir, spec.profile_name, m["r_rotor"]
+        )
 
         mesh_stats = {
             k: {
@@ -1650,6 +1691,7 @@ def main():
             "passed": passed,
             "total_triangles": total_tris,
             "glb_units": "meters_y_up_caliper_3oclock",
+            "glb_check": glb_check,
             "spec": asdict(spec),
             "derived_mm": {k: round(v, 3) for k, v in m.items()},
             "physics_audit": physics,
@@ -1658,6 +1700,7 @@ def main():
         print(
             f"Status: {'PASS' if passed else 'FAIL'} | "
             f"Total Tris: {total_tris:,} | Watertight: {watertight_ok} | "
+            f"GLB: {glb_check['glb_size_mb']} MB (Valid JSON: {glb_check['glb_valid_json']}) | "
             f"3D Caliper-Rim Gap: {physics['measured_3d_gaps_mm']['caliper_to_rim_min']} mm"
         )
         if non_wt:

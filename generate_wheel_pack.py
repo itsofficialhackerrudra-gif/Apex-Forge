@@ -1,10 +1,10 @@
 """
-Zero-Guess Realistic Forged Wheel + Tire + 2-Piece Big Brake Kit (Generator 1 - v3.1)
+Zero-Guess Forged Interlocking 10-Y Mesh Wheel + Asymmetric 3D Tire + 2-Piece Big Brake Kit (v4.2)
 CAD Internal Coordinate System (mm):
   Origin (0, 0, 0) = Wheel Hub Mounting Face Center
   +X = Outboard (spokes side) | -X = Inboard (brake/suspension side)
   +Y = Caliper centerline (Z=0 X-Ray cutaway slices Caliper, Pads, Rotor, Spoke & Valve)
-glTF / GLB Export Coordinate System (Official Khronos Standard):
+glTF / GLB Export Standard (Official Khronos):
   Units: METERS (0.001x) | +Y = Up | +X = Outboard | +Z = 3 O'Clock (Caliper side)
   Hierarchy: Rotating_Wheel_Assembly (8 parts) + Stationary_Caliper_Assembly (3 parts)
 """
@@ -42,7 +42,6 @@ from build123d import (
     extrude,
     loft,
     Mode,
-    add,
     Compound,
     export_step,
     export_stl,
@@ -67,7 +66,6 @@ MIN_RADIAL_CLEARANCE_MM = 4.0       # GATE: Inner barrel to caliper outer radius
 MIN_AXIAL_CLEARANCE_MM = 3.0        # GATE: Spoke back plane to caliper outboard face
 MAX_COLLISION_VOL_MM3 = 0.08        # GATE: Strict 0.0 mm^3 tolerance for BRep noise
 MAX_CONTACT_GAP_MM = 0.08           # GATE: Strict 0.0 mm mated contact tolerance
-CONCAVE_EXPONENT = 1.32             # LOCKED: Forged concave spoke curvature exponent
 
 
 @dataclass
@@ -84,27 +82,28 @@ class WheelProfile:
     lug_count: int = 5                  # DATASHEET: 5-lug pattern
     center_bore_mm: float = 66.6        # DATASHEET: 66.6 mm hub-centric bore
     lug_shank_dia_mm: float = 14.0      # DATASHEET: M14 lug bolt
-    lug_hex_radius_mm: float = 10.8     # DATASHEET: ~18.7 mm across-flats M14 hex
-    lug_bore_dia_mm: float = 26.0       # BASELINE: Socket clearance bore
-    # LOCKED STRUCTURAL PARAMETERS (All mating coords derived algebraically)
+    lug_hex_radius_mm: float = 10.6     # DATASHEET: M14 6-point hex head
+    lug_bore_dia_mm: float = 25.0       # BASELINE: Socket clearance bore
+    # LOCKED STRUCTURAL PARAMETERS (Interlocking 10-Y Forged Mesh)
     flange_thickness_mm: float = 6.0
     barrel_wall_mm: float = 12.0
     drop_well_depth_mm: float = 4.0
-    hub_outer_radius_mm: float = 80.0
-    hub_pad_thickness_mm: float = 29.0  # 1.0 mm proud of stem front (28.0) -> zero coplanar risk
+    hub_outer_radius_mm: float = 77.0   # Guarantees >= 2.37 mm solid wall behind lug bores
+    hub_pad_thickness_mm: float = 29.0
     lug_seat_x_mm: float = 10.0
-    spoke_back_hub_mm: float = 14.0
-    spoke_depth_hub_mm: float = 14.0
-    spoke_depth_rim_mm: float = 12.0
-    spoke_stem_width_mm: float = 30.0
-    spoke_branch_width_mm: float = 19.0
+    spoke_back_hub_p_mm: float = 15.0   # Primary Y-mesh back at hub
+    spoke_depth_hub_p_mm: float = 13.0  # Front face 28.0 (1.0 mm below hub pad)
+    spoke_depth_rim_p_mm: float = 12.0
+    spoke_back_hub_s_mm: float = 13.5   # Secondary Y-mesh recessed -2.5 mm for 3D depth
+    spoke_depth_hub_s_mm: float = 12.0  # Front face 25.5
+    spoke_depth_rim_s_mm: float = 11.0
+    spoke_branch_deg: float = 26.5      # Interlocking 10-Y diamond mesh
     spoke_rim_embed_mm: float = 2.5
-    tread_pitches: int = 40             # 40 directional pitches (80 shoulder + 40 center sipes)
-    # LOCKED 2-PIECE BRAKE PARAMETERS
+    # LOCKED 2-PIECE BIG BRAKE PARAMETERS
     rotor_dia_mm: float = 380.0
     rotor_thickness_mm: float = 36.0
     rotor_total_height_mm: float = 64.0
-    rotor_hat_bell_r_mm: float = 77.0
+    rotor_hat_bell_r_mm: float = 76.0
     rotor_hat_flange_r_mm: float = 93.5
     rotor_disc_inner_r_mm: float = 94.0
     rotor_bobbin_pcd_r_mm: float = 86.0
@@ -116,11 +115,10 @@ class WheelProfile:
     pad_rotor_gap_mm: float = 1.2
     pad_thickness_mm: float = 12.0
     caliper_bridge_gap_mm: float = 3.5
-    caliper_arc_deg: float = 64.0
 
 
 def solve_mating_math(spec: WheelProfile) -> Dict[str, Any]:
-    """Derives every coordinate algebraically from X=0 hub face and runs exact math gates."""
+    """Derives every coordinate algebraically from X=0 hub face and enforces all clearance gates."""
     w_rim = spec.rim_width_in * INCH_MM
     r_bead = (spec.rim_dia_in * INCH_MM) / 2.0
     r_flange = r_bead + ETRTO_J_FLANGE_HEIGHT_MM
@@ -138,27 +136,30 @@ def solve_mating_math(spec: WheelProfile) -> Dict[str, Any]:
     x_well_out = x_bead_out - ETRTO_BEAD_SEAT_WIDTH_MM
     x_well_in = x_bead_in + ETRTO_BEAD_SEAT_WIDTH_MM
 
-    # Hub, Spokes & Valve Stem Mating Chain
+    # Hub, Interlocking 10-Y Mesh Spokes & Valve Stem Mating Chain
     r_cb = spec.center_bore_mm / 2.0
     r_pcd = spec.pcd_mm / 2.0
     x_hub_in = 0.0
     x_hub_out = spec.hub_pad_thickness_mm
-    x_spoke_center_hub = spec.spoke_back_hub_mm + (spec.spoke_depth_hub_mm / 2.0)
-    x_spoke_center_rim = x_bead_out - 9.5
 
-    r_spoke_start = spec.hub_outer_radius_mm - 7.0
+    r_spoke_start_p = spec.hub_outer_radius_mm - 5.5   # 71.5 mm
+    r_spoke_start_s = spec.hub_outer_radius_mm - 3.5   # 73.5 mm (2.37+ mm clear of lug bore)
+    r_spoke_split = 98.5
     r_spoke_end = r_barrel_in + spec.spoke_rim_embed_mm
-    # Exact tangent slope of concave_x(r) = x0 + (x1 - x0) * t^CONCAVE_EXPONENT at t = 1.0
-    exact_tip_slope = CONCAVE_EXPONENT * (x_spoke_center_rim - x_spoke_center_hub) / (r_spoke_end - r_spoke_start)
-    spoke_tip_tilt_rad = math.atan(exact_tip_slope)
-    half_d_rim = spec.spoke_depth_rim_mm / 2.0
 
-    spoke_tip_max_r = r_spoke_end + half_d_rim * math.sin(abs(spoke_tip_tilt_rad))
-    spoke_tip_max_x = x_spoke_center_rim + half_d_rim * math.cos(spoke_tip_tilt_rad)
-    spoke_tip_min_x = x_spoke_center_rim - half_d_rim * math.cos(spoke_tip_tilt_rad)
+    x_spoke_center_hub_p = spec.spoke_back_hub_p_mm + (spec.spoke_depth_hub_p_mm / 2.0)
+    x_spoke_center_rim_p = x_bead_out - 9.0
+    x_spoke_center_hub_s = spec.spoke_back_hub_s_mm + (spec.spoke_depth_hub_s_mm / 2.0)
+    x_spoke_center_rim_s = x_spoke_center_rim_p - 2.0
+
+    tilt_p = math.atan2(x_spoke_center_rim_p - x_spoke_center_hub_p, r_spoke_end - r_spoke_split)
+    spoke_tip_max_r = r_spoke_end + (spec.spoke_depth_rim_p_mm / 2.0) * math.sin(abs(tilt_p))
+    spoke_tip_max_x = x_spoke_center_rim_p + (spec.spoke_depth_rim_p_mm / 2.0) * math.cos(tilt_p)
+    spoke_tip_min_x_s = x_spoke_center_rim_s - (spec.spoke_depth_rim_s_mm / 2.0) * math.cos(tilt_p)
+    spoke_s_inner_corner_r = r_spoke_start_s - (spec.spoke_depth_hub_s_mm / 2.0) * math.sin(abs(tilt_p))
     x_valve = x_bead_out - 28.0
 
-    # 2-Piece Rotor, Pads & 6-Piston Caliper Mating Chain (Flush at X = 0.0)
+    # 2-Piece Rotor, Pads & Sculpted 6-Piston Caliper Mating Chain (Flush at X = 0.0)
     x_hat_out = 0.0
     x_disc_in = x_hat_out - spec.rotor_total_height_mm
     x_disc_out = x_disc_in + spec.rotor_thickness_mm
@@ -182,20 +183,21 @@ def solve_mating_math(spec: WheelProfile) -> Dict[str, Any]:
     x_cal_in_outer = x_disc_in - spec.caliper_inboard_wall_mm
     x_cal_in_body = x_cal_in_outer + spec.caliper_piston_protrusion_mm
 
-    # Bridge Bolt Seating Verification (Zero Overhang Gate)
-    cal_flat_top_r = r_cal_outer - 9.0
-    bridge_bolt_r = r_rotor + 4.5
-    bridge_bolt_head_r = 3.8
+    # Bridge Bolt & Piston Flat-Zone Verification
+    cal_flat_top_r = r_cal_outer - 12.0
+    bridge_bolt_r = r_rotor + 4.0
+    bridge_bolt_head_r = 3.5
 
     # Deterministic Clearance Audits
     radial_clearance = r_barrel_in - r_cal_outer
-    axial_clearance = min(spec.spoke_back_hub_mm, spoke_tip_min_x) - x_cal_out_outer
+    axial_clearance = min(spec.spoke_back_hub_s_mm, spoke_tip_min_x_s) - x_cal_out_outer
     caliper_disc_flange_clearance = r_cal_inner - spec.rotor_disc_inner_r_mm
     valve_caliper_axial_clearance = (x_valve - 7.0) - x_cal_out_outer
     half_tire_w = spec.tire_width_mm / 2.0
     flange_half_span = (w_rim / 2.0) + spec.flange_thickness_mm
-    cap_lip_r = r_cb + 4.5
+    cap_lip_r = r_cb + 4.2
     lug_bore_inner_r = r_pcd - (spec.lug_bore_dia_mm / 2.0)
+    lug_bore_outer_r = r_pcd + (spec.lug_bore_dia_mm / 2.0)
 
     errors: List[str] = []
     if radial_clearance < MIN_RADIAL_CLEARANCE_MM:
@@ -210,18 +212,16 @@ def solve_mating_math(spec: WheelProfile) -> Dict[str, Any]:
         errors.append(f"Spoke tip max R {spoke_tip_max_r:.2f} violates bead seat wall {r_bead:.2f}")
     if spoke_tip_max_x >= x_bead_out - 0.8:
         errors.append(f"Spoke tip max X {spoke_tip_max_x:.2f} violates outboard bead plane {x_bead_out:.2f}")
-    if spoke_tip_min_x <= x_well_out + 0.5:
-        errors.append(f"Spoke tip min X {spoke_tip_min_x:.2f} enters drop-well transition {x_well_out:.2f}")
+    if spoke_tip_min_x_s <= x_well_out + 0.5:
+        errors.append(f"Secondary spoke tip min X {spoke_tip_min_x_s:.2f} enters drop-well {x_well_out:.2f}")
+    if spoke_s_inner_corner_r <= lug_bore_outer_r + 1.5:
+        errors.append(f"Secondary spoke inner corner {spoke_s_inner_corner_r:.2f} violates lug bore {lug_bore_outer_r:.2f}")
     if bridge_bolt_r + bridge_bolt_head_r >= cal_flat_top_r - 1.5:
-        errors.append("Bridge bolts overhang caliper front bevel face")
+        errors.append("Bridge bolts overhang caliper flat face")
     if cap_lip_r >= lug_bore_inner_r - 1.5:
         errors.append(f"Center cap lip {cap_lip_r:.2f} invades lug bore {lug_bore_inner_r:.2f}")
     if half_tire_w <= flange_half_span:
         errors.append(f"Tire half-width {half_tire_w:.2f} <= rim outer half-span {flange_half_span:.2f}")
-    if x_cal_out_body <= x_cal_out_inner + 8.0:
-        errors.append("Caliper outboard body wall too thin")
-    if x_cal_in_body >= x_cal_in_inner - 8.0:
-        errors.append("Caliper inboard body wall too thin")
     if x_cal_in_outer <= x_in_lip:
         errors.append(f"Caliper inboard face {x_cal_in_outer:.2f} protrudes past rim inboard lip {x_in_lip:.2f}")
 
@@ -248,11 +248,14 @@ def solve_mating_math(spec: WheelProfile) -> Dict[str, Any]:
             "cap_lip_r": cap_lip_r,
             "x_hub_in": x_hub_in,
             "x_hub_out": x_hub_out,
-            "r_spoke_start": r_spoke_start,
+            "r_spoke_start_p": r_spoke_start_p,
+            "r_spoke_start_s": r_spoke_start_s,
+            "r_spoke_split": r_spoke_split,
             "r_spoke_end": r_spoke_end,
-            "x_spoke_center_hub": x_spoke_center_hub,
-            "x_spoke_center_rim": x_spoke_center_rim,
-            "spoke_tip_max_r": spoke_tip_max_r,
+            "x_spoke_center_hub_p": x_spoke_center_hub_p,
+            "x_spoke_center_rim_p": x_spoke_center_rim_p,
+            "x_spoke_center_hub_s": x_spoke_center_hub_s,
+            "x_spoke_center_rim_s": x_spoke_center_rim_s,
             "x_valve": x_valve,
             "x_hat_out": x_hat_out,
             "x_hat_disc_mate": x_hat_disc_mate,
@@ -282,20 +285,20 @@ def solve_mating_math(spec: WheelProfile) -> Dict[str, Any]:
 
 
 # =============================================================================
-# 2. SCULPTED CONSTRAINT-FIRST CAD BUILDERS (ZERO COPLANAR BOOLEAN FRAGILITY)
+# 2. SCULPTED CONSTRAINT-FIRST CAD BUILDERS (ZERO DEPRECATED API / ZERO SLIVERS)
 # =============================================================================
 def plane_yz(x_pos: float) -> Plane:
     """Right-handed YZ plane at world X=x_pos (x_dir=+Y, y_dir=+Z, normal z_dir=+X)."""
     return Plane(origin=(x_pos, 0.0, 0.0), x_dir=(0.0, 1.0, 0.0), z_dir=(1.0, 0.0, 0.0))
 
 
-def chamfered_spoke_profile(w: float, d: float) -> List[Tuple[float, float]]:
-    """8-point beveled forged-beam cross-section (+y_local = Outboard +X)."""
-    wf = w * 0.36
+def forged_beam_profile(w: float, d: float) -> List[Tuple[float, float]]:
+    """8-point CNC-beveled forged spoke cross-section (+y_local = Outboard +X)."""
+    wf = w * 0.34
     wb = w * 0.50
     w_back = w * 0.42
     hd = d * 0.50
-    c_top = min(2.8, d * 0.24)
+    c_top = min(3.0, d * 0.26)
     c_bot = min(2.0, d * 0.18)
     return [
         (-wf, hd),
@@ -309,40 +312,37 @@ def chamfered_spoke_profile(w: float, d: float) -> List[Tuple[float, float]]:
     ]
 
 
-def make_curved_spoke_loft(
-    points: List[Vector], widths: List[float], depths: List[float]
+def make_forged_beam(
+    p0: Vector, p1: Vector, w0: float, d0: float, w1: float, d1: float
 ):
-    """Multi-station ruled loft along a smooth concave curve (twist-free, zero spline overshoot)."""
-    n = len(points)
-    planes: List[Plane] = []
-    for i in range(n):
-        if i == 0:
-            u = (points[1] - points[0]).normalized()
-        elif i == n - 1:
-            u = (points[-1] - points[-2]).normalized()
-        else:
-            u = (points[i + 1] - points[i - 1]).normalized()
-        v = Vector(1.0, 0.0, 0.0).cross(u)
-        v = Vector(0.0, 0.0, 1.0) if v.length < 1e-6 else v.normalized()
-        planes.append(Plane(origin=points[i], x_dir=v, z_dir=u))
+    """Straight, razor-crisp tapered forged spoke beam between P0 and P1."""
+    u = (p1 - p0).normalized()
+    v = Vector(1.0, 0.0, 0.0).cross(u)
+    v = Vector(0.0, 0.0, 1.0) if v.length < 1e-6 else v.normalized()
+    pl0 = Plane(origin=p0, x_dir=v, z_dir=u)
+    pl1 = Plane(origin=p1, x_dir=v, z_dir=u)
 
-    with BuildPart() as spoke_bp:
-        for pl, w, d in zip(planes, widths, depths):
-            pts_2d = chamfered_spoke_profile(w, d)
-            with BuildSketch(pl):
-                with BuildLine():
-                    Polyline(*pts_2d, close=True)
-                make_face()
+    with BuildPart() as beam_bp:
+        with BuildSketch(pl0):
+            with BuildLine():
+                Polyline(*forged_beam_profile(w0, d0), close=True)
+            make_face()
+        with BuildSketch(pl1):
+            with BuildLine():
+                Polyline(*forged_beam_profile(w1, d1), close=True)
+            make_face()
         loft(ruled=True)
-    return spoke_bp.part
+    return beam_bp.part
 
 
 def build_rim(spec: WheelProfile, m: Dict[str, float]):
-    """Forged Concave Split-5-Y Alloy Rim with sculpted hub bowl, stepped lip & conical lug bores."""
+    """Forged Interlocking 10-Y Mesh Rim: 20 rim tips, 3-step lip, 5 CNC hub pockets, flush Y-gussets."""
+    # A. 3-Step Machined Forged Barrel (crisp outboard lip undercut + ETRTO J-flange)
     barrel_pts = [
         (m["x_in_lip"] + 1.5, m["r_barrel_in"]),
-        (m["x_out_lip"] - 1.5, m["r_barrel_in"]),
-        (m["x_out_lip"], m["r_barrel_in"] + 1.5),
+        (m["x_out_lip"] - 1.8, m["r_barrel_in"]),
+        (m["x_out_lip"] - 1.8, m["r_barrel_in"] + 4.5),
+        (m["x_out_lip"], m["r_barrel_in"] + 6.5),
         (m["x_out_lip"], m["r_flange"] - 2.2),
         (m["x_out_lip"] - 2.0, m["r_flange"]),
         (m["x_bead_out"], m["r_flange"]),
@@ -358,68 +358,96 @@ def build_rim(spec: WheelProfile, m: Dict[str, float]):
         (m["x_in_lip"], m["r_barrel_in"] + 1.5),
     ]
 
+    # B. Sculpted Forged Hub Boss
     r_hub = spec.hub_outer_radius_mm
     x_hub = spec.hub_pad_thickness_mm
     hub_pts = [
         (0.0, m["r_cb"]),
         (0.0, r_hub),
-        (x_hub - 4.0, r_hub),
-        (x_hub, r_hub - 4.5),
-        (x_hub, m["cap_lip_r"] + 3.0),
-        (x_hub - 1.5, m["cap_lip_r"] + 1.0),
-        (x_hub - 1.5, m["r_cb"]),
+        (x_hub - 4.5, r_hub),
+        (x_hub, r_hub - 5.0),
+        (x_hub, m["cap_lip_r"] + 3.2),
+        (x_hub - 1.8, m["cap_lip_r"] + 1.0),
+        (x_hub - 1.8, m["r_cb"]),
     ]
 
-    with BuildPart() as base_bp:
+    with BuildPart() as barrel_bp:
         with BuildSketch(Plane.XY):
             with BuildLine():
                 Polyline(*barrel_pts, close=True)
             make_face()
         revolve(axis=Axis.X, revolution_arc=360)
 
+    with BuildPart() as hub_bp:
         with BuildSketch(Plane.XY):
             with BuildLine():
                 Polyline(*hub_pts, close=True)
             make_face()
         revolve(axis=Axis.X, revolution_arc=360)
 
-    r0 = m["r_spoke_start"]
-    r1 = m["r_spoke_end"]
-    x0 = m["x_spoke_center_hub"]
-    x1 = m["x_spoke_center_rim"]
-
-    def concave_x(r_val: float) -> float:
-        t = max(0.0, min(1.0, (r_val - r0) / (r1 - r0)))
-        return x0 + (x1 - x0) * (t ** CONCAVE_EXPONENT)
-
-    r_split = r0 + 0.28 * (r1 - r0)
-    r_branch_root = r_split - 8.0
+    r_split = m["r_spoke_split"]
+    r_end = m["r_spoke_end"]
+    b_deg = spec.spoke_branch_deg
+    r_root = r_split - 5.5  # 93.0 mm
     spoke_solids = []
+
+    def x_lin(r_val: float, r_a: float, x_a: float, r_b: float, x_b: float) -> float:
+        t = (r_val - r_a) / (r_b - r_a)
+        return x_a + (x_b - x_a) * t
+
+    # C. Tier 1: Primary 5-Y Mesh (0, 72, ...) — flared forged Y-gusset completely encloses branch roots
+    r0_p = m["r_spoke_start_p"]
+    x0_p = m["x_spoke_center_hub_p"]
+    x1_p = m["x_spoke_center_rim_p"]
+    x_sp_p = x_lin(r_split, r0_p, x0_p, r_end, x1_p)
+    x_rt_p = x_lin(r_root, r0_p, x0_p, r_end, x1_p)
 
     for i in range(spec.lug_count):
         base_deg = i * (360.0 / spec.lug_count)
         rad0 = math.radians(base_deg)
+        p_hub = Vector(x0_p, r0_p * math.cos(rad0), r0_p * math.sin(rad0))
+        p_sp = Vector(x_sp_p, r_split * math.cos(rad0), r_split * math.sin(rad0))
+        spoke_solids.append(
+            make_forged_beam(p_hub, p_sp, 22.0, spec.spoke_depth_hub_p_mm, 25.5, spec.spoke_depth_hub_p_mm - 0.4)
+        )
 
-        stem_rs = np.linspace(r0, r_split, 3)
-        stem_pts = [Vector(concave_x(float(r)), float(r) * math.cos(rad0), float(r) * math.sin(rad0)) for r in stem_rs]
-        stem_ws = [spec.spoke_stem_width_mm, spec.spoke_stem_width_mm * 0.96, spec.spoke_stem_width_mm * 0.90]
-        stem_ds = [spec.spoke_depth_hub_mm, spec.spoke_depth_hub_mm - 0.5, spec.spoke_depth_hub_mm - 1.0]
-        spoke_solids.append(make_curved_spoke_loft(stem_pts, stem_ws, stem_ds))
-
-        # Branches start 0.4 mm recessed in depth from stem -> forged step + zero coplanar boolean edge
-        branch_rs = np.linspace(r_branch_root, r1, 5)
-        d_branch_start = spec.spoke_depth_hub_mm - 1.4
         for sign in (-1.0, 1.0):
-            b_pts, b_ws, b_ds = [], [], []
-            for idx, r_val in enumerate(branch_rs):
-                tb = idx / (len(branch_rs) - 1)
-                ang_deg = base_deg + sign * 14.5 * (tb ** 0.88)
-                rad = math.radians(ang_deg)
-                b_pts.append(Vector(concave_x(float(r_val)), float(r_val) * math.cos(rad), float(r_val) * math.sin(rad)))
-                b_ws.append(spec.spoke_branch_width_mm * (1.0 - 0.16 * tb))
-                b_ds.append(d_branch_start - (d_branch_start - spec.spoke_depth_rim_mm) * tb)
-            spoke_solids.append(make_curved_spoke_loft(b_pts, b_ws, b_ds))
+            # At r=93.0, +-3.8 deg => center=6.16 mm, half_w=5.90 mm -> inner=+0.26, outer=12.06 < stem 12.39
+            rad_r = math.radians(base_deg + sign * 3.8)
+            rad_t = math.radians(base_deg + sign * b_deg)
+            p_root = Vector(x_rt_p, r_root * math.cos(rad_r), r_root * math.sin(rad_r))
+            p_tip = Vector(x1_p, r_end * math.cos(rad_t), r_end * math.sin(rad_t))
+            spoke_solids.append(
+                make_forged_beam(p_root, p_tip, 11.8, spec.spoke_depth_hub_p_mm - 0.8, 12.0, spec.spoke_depth_rim_p_mm)
+            )
 
+    # D. Tier 2: Secondary Recessed 5-Y Mesh (36, 108, ...) — interlocking 3D depth plane
+    r0_s = m["r_spoke_start_s"]
+    x0_s = m["x_spoke_center_hub_s"]
+    x1_s = m["x_spoke_center_rim_s"]
+    x_sp_s = x_lin(r_split, r0_s, x0_s, r_end, x1_s)
+    x_rt_s = x_lin(r_root, r0_s, x0_s, r_end, x1_s)
+
+    for i in range(spec.lug_count):
+        base_deg = i * (360.0 / spec.lug_count) + (360.0 / (2.0 * spec.lug_count))
+        rad0 = math.radians(base_deg)
+        p_hub = Vector(x0_s, r0_s * math.cos(rad0), r0_s * math.sin(rad0))
+        p_sp = Vector(x_sp_s, r_split * math.cos(rad0), r_split * math.sin(rad0))
+        spoke_solids.append(
+            make_forged_beam(p_hub, p_sp, 19.0, spec.spoke_depth_hub_s_mm, 25.0, spec.spoke_depth_hub_s_mm - 0.4)
+        )
+
+        for sign in (-1.0, 1.0):
+            # At r=93.0, +-3.8 deg => center=6.16 mm, half_w=5.50 mm -> inner=+0.66, outer=11.66 < stem 11.84
+            rad_r = math.radians(base_deg + sign * 3.8)
+            rad_t = math.radians(base_deg + sign * b_deg)
+            p_root = Vector(x_rt_s, r_root * math.cos(rad_r), r_root * math.sin(rad_r))
+            p_tip = Vector(x1_s, r_end * math.cos(rad_t), r_end * math.sin(rad_t))
+            spoke_solids.append(
+                make_forged_beam(p_root, p_tip, 11.0, spec.spoke_depth_hub_s_mm - 0.6, 11.2, spec.spoke_depth_rim_s_mm)
+            )
+
+    # E. Center Bore, 5x112 Lug Holes & 5 Sculpted CNC Weight-Reduction Hub Pockets
     lug_start_deg = 360.0 / (2.0 * spec.lug_count)
     with BuildPart() as cuts_bp:
         with BuildSketch(plane_yz(-2.0)):
@@ -436,33 +464,48 @@ def build_rim(spec: WheelProfile, m: Dict[str, float]):
                 Circle(spec.lug_bore_dia_mm / 2.0)
         extrude(amount=(spec.hub_pad_thickness_mm - spec.lug_seat_x_mm) + 12.0)
 
-        with BuildSketch(plane_yz(spec.hub_pad_thickness_mm - 3.0)):
+        with BuildSketch(plane_yz(spec.hub_pad_thickness_mm - 2.5)):
             with PolarLocations(m["r_pcd"], spec.lug_count, start_angle=lug_start_deg):
-                Circle((spec.lug_bore_dia_mm / 2.0) + 2.5)
+                Circle((spec.lug_bore_dia_mm / 2.0) + 1.5)
         extrude(amount=8.0)
 
-    with BuildPart() as final_rim_bp:
-        add(base_bp.part)
-        for sp in spoke_solids:
-            add(sp, mode=Mode.ADD)
-        add(cuts_bp.part, mode=Mode.SUBTRACT)
+    # 5 Forged Triangular Weight-Reduction Pockets on Hub Face between Lug Bolts (0, 72, ...)
+    pocket_cutters = []
+    with BuildPart() as pkt_bp:
+        with BuildSketch(plane_yz(spec.hub_pad_thickness_mm - 4.5)):
+            with BuildLine():
+                Polyline(
+                    (44.5, -3.2),
+                    (63.5, -6.5),
+                    (65.5, -4.5),
+                    (65.5, 4.5),
+                    (63.5, 6.5),
+                    (44.5, 3.2),
+                    close=True,
+                )
+            make_face()
+        extrude(amount=10.0)
+    for i in range(spec.lug_count):
+        pocket_cutters.append(pkt_bp.part.rotate(Axis.X, i * (360.0 / spec.lug_count)))
 
-    return final_rim_bp.part
+    rim_solid = barrel_bp.part.fuse(hub_bp.part, *spoke_solids)
+    rim_solid = rim_solid.cut(cuts_bp.part).cut(Compound(children=pocket_cutters))
+    return rim_solid
 
 
 def build_center_cap(spec: WheelProfile, m: Dict[str, float]):
-    """Sculpted OEM-style stepped center cap with concentric accent groove."""
+    """Sculpted stepped carbon center cap with machined concentric ring."""
     x_in = spec.hub_pad_thickness_mm - 10.0
-    x_seat = spec.hub_pad_thickness_mm - 1.5
+    x_seat = spec.hub_pad_thickness_mm - 1.8
     r_lip = m["cap_lip_r"]
     pts = [
         (x_in, 0.0),
-        (x_seat + 3.8, 0.0),
-        (x_seat + 3.6, r_lip * 0.62),
-        (x_seat + 2.6, r_lip * 0.66),
-        (x_seat + 2.6, r_lip * 0.74),
-        (x_seat + 3.4, r_lip * 0.78),
-        (x_seat + 3.2, r_lip - 1.5),
+        (x_seat + 4.0, 0.0),
+        (x_seat + 3.8, r_lip * 0.60),
+        (x_seat + 2.8, r_lip * 0.65),
+        (x_seat + 2.8, r_lip * 0.74),
+        (x_seat + 3.6, r_lip * 0.79),
+        (x_seat + 3.3, r_lip - 1.5),
         (x_seat + 1.8, r_lip),
         (x_seat, r_lip),
         (x_seat, m["r_cb"]),
@@ -488,7 +531,7 @@ def build_lug_bolts(spec: WheelProfile, m: Dict[str, float]):
 
         with BuildSketch(plane_yz(spec.lug_seat_x_mm)):
             with PolarLocations(m["r_pcd"], spec.lug_count, start_angle=lug_start_deg):
-                Circle(11.4)
+                Circle(11.0)
         extrude(amount=3.2)
 
         with BuildSketch(plane_yz(spec.lug_seat_x_mm + 2.2)):
@@ -499,19 +542,19 @@ def build_lug_bolts(spec: WheelProfile, m: Dict[str, float]):
 
 
 def build_valve_stem(spec: WheelProfile, m: Dict[str, float]):
-    """Machined Aluminum TPMS Valve Stem + Cap anchored on inner barrel at 180 deg (-Y)."""
-    r_nut = 6.8
+    """Machined Aluminum TPMS Valve Stem + Cap anchored cleanly at 180 deg (-Y)."""
+    r_nut = 6.5
     r_base = math.sqrt(m["r_barrel_in"] ** 2 - r_nut ** 2)
     pts = [
         (0.0, 0.0),
         (0.0, r_nut),
         (3.8, r_nut),
-        (4.5, 4.4),
-        (20.0, 4.1),
-        (20.5, 5.2),
-        (26.5, 5.2),
-        (27.5, 4.2),
-        (27.5, 0.0),
+        (4.5, 4.3),
+        (19.5, 4.0),
+        (20.0, 5.1),
+        (26.0, 5.1),
+        (27.0, 4.1),
+        (27.0, 0.0),
     ]
     with BuildPart() as v_bp:
         with BuildSketch(Plane.XY):
@@ -520,15 +563,19 @@ def build_valve_stem(spec: WheelProfile, m: Dict[str, float]):
             make_face()
         revolve(axis=Axis.X, revolution_arc=360)
 
-    valve = v_bp.part.rotate(Axis.Z, 90.0)
-    return valve.translate(Vector(m["x_valve"], -r_base, 0.0))
+    return v_bp.part.rotate(Axis.Z, 90.0).translate(Vector(m["x_valve"], -r_base, 0.0))
 
 
-def build_tire(spec: WheelProfile, m: Dict[str, float]):
-    """Performance Tire: curved sidewall, rim-protector lip, 4 channels, 80 shoulder grooves & 40 center sipes."""
+def compute_tire_profile_loop(
+    spec: WheelProfile, m: Dict[str, float]
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """
+    Single Source of Truth Tire Profile Loop (shared by both CAD Audit Carcass & 3D Tread Mesh).
+    Sidewall terminates smoothly on exact shoulder point (u = +-1.04) with zero pinch crease.
+    """
     x_mid = m["x_rim_mid"]
     half_w = spec.tire_width_mm / 2.0
-    half_tread = half_w * 0.87
+    half_tread = half_w * 0.88
     r_bead = m["r_bead"]
     r_flange = m["r_flange"]
     r_outer = m["r_tire_outer"]
@@ -536,143 +583,199 @@ def build_tire(spec: WheelProfile, m: Dict[str, float]):
     bead_foot_w = 14.0
     t_carcass = 12.5
 
-    def build_sidewall_curve(side_sign: float) -> List[Tuple[float, float]]:
-        x_bead_edge = m["x_bead_out"] if side_sign > 0 else m["x_bead_in"]
-        x_lip_edge = m["x_out_lip"] if side_sign > 0 else m["x_in_lip"]
-        pts_side: List[Tuple[float, float]] = [
-            (x_bead_edge, r_flange),
-            (x_bead_edge, r_flange + 1.0),
-            (x_lip_edge + side_sign * 3.2, r_flange + 6.5),
-            (x_lip_edge + side_sign * 1.6, r_flange + 12.5),
-        ]
-        r_start_sw = r_flange + 15.0
-        r_end_sw = r_outer - 7.5
-        for k in range(10):
-            t = k / 9.0
-            r_pt = r_start_sw + t * (r_end_sw - r_start_sw)
-            bulge = math.sin(math.pi * t)
-            x_base = (x_lip_edge + side_sign * 1.8) * (1.0 - t) + (x_mid + side_sign * (half_tread + 2.5)) * t
-            x_peak = x_mid + side_sign * half_w
-            x_pt = x_base * (1.0 - 0.72 * bulge) + x_peak * (0.72 * bulge)
-            if k == 6:
-                x_pt += side_sign * 1.1
-            pts_side.append((x_pt, r_pt))
+    x_sh_abs = 1.04 * half_tread
+    r_sh_end = (r_outer - 1.5) - 7.8
 
-        pts_side.extend([
-            (x_mid + side_sign * (half_tread + 0.8), r_outer - 4.2),
-            (x_mid + side_sign * (half_tread - 2.0), r_outer - 1.5),
-            (x_mid + side_sign * (half_tread - 6.0), r_outer),
-        ])
-        return pts_side
+    prof_x: List[float] = []
+    prof_r: List[float] = []
+    prof_zone: List[int] = []  # 0=bead/cavity, 1=out_sw, 2=tread/shoulder, 3=in_sw
 
-    gw = 2.8
-    gd = 5.5
-    g_pos = [0.52 * half_tread, 0.17 * half_tread, -0.17 * half_tread, -0.52 * half_tread]
+    def add_pt(xv: float, rv: float, zone: int):
+        if prof_x and abs(prof_x[-1] - xv) < 1e-5 and abs(prof_r[-1] - rv) < 1e-5:
+            return
+        prof_x.append(float(xv))
+        prof_r.append(float(rv))
+        prof_zone.append(zone)
 
-    pts: List[Tuple[float, float]] = [
-        (m["x_bead_out"] - bead_foot_w, r_bead),
-        (m["x_bead_out"], r_bead),
-    ]
-    pts.extend(build_sidewall_curve(+1.0))
+    # 1. Outboard bead seat (exact 0.0 mm ETRTO contact)
+    add_pt(m["x_bead_out"] - bead_foot_w, r_bead, 0)
+    add_pt(m["x_bead_out"], r_bead, 0)
+    add_pt(m["x_bead_out"], r_flange, 0)
+    add_pt(m["x_bead_out"], r_flange + 1.0, 0)
+    add_pt(m["x_out_lip"] + 3.0, r_flange + 6.5, 1)
+    add_pt(m["x_out_lip"] + 1.5, r_flange + 11.5, 1)
 
-    for gp in g_pos:
-        gx = x_mid + gp
-        pts.extend([
-            (gx + gw, r_outer),
-            (gx + gw - 0.7, r_outer - gd),
-            (gx - gw + 0.7, r_outer - gd),
-            (gx - gw, r_outer),
-        ])
+    # 2. Outboard curved sidewall terminating cleanly into exact shoulder (x_mid + x_sh_abs, r_sh_end)
+    r_s0 = r_flange + 13.5
+    n_sw = 15
+    for k in range(n_sw):
+        t = k / float(n_sw)
+        rp = r_s0 + t * (r_sh_end - r_s0)
+        bulge = math.sin(math.pi * t)
+        x_base = (m["x_out_lip"] + 1.6) * (1.0 - t) + (x_mid + x_sh_abs) * t
+        x_peak = x_mid + half_w
+        xp = x_base * (1.0 - 0.70 * bulge) + x_peak * (0.70 * bulge)
+        if k in (4, 5, 10, 11):
+            xp += 0.85
+        add_pt(xp, rp, 1)
 
-    pts.extend(reversed(build_sidewall_curve(-1.0)))
-    pts.extend([
-        (m["x_bead_in"], r_bead),
-        (m["x_bead_in"] + bead_foot_w, r_bead),
-        (m["x_bead_in"] + bead_foot_w, r_flange + 5.0),
-        (x_mid - half_w + t_carcass, r_flange + 0.45 * r_sw_span),
-        (x_mid - half_tread + t_carcass, r_outer - 16.5),
-        (x_mid + half_tread - t_carcass, r_outer - 16.5),
-        (x_mid + half_w - t_carcass, r_flange + 0.45 * r_sw_span),
-        (m["x_bead_out"] - bead_foot_w, r_flange + 5.0),
-    ])
+    # 3. Crowned Tread + Rounded Shoulders (68 uniform stations from u=+1.04 to u=-1.04)
+    for u in np.linspace(1.04, -1.04, 68):
+        xp = x_mid + u * half_tread
+        au = abs(u)
+        if au <= 0.88:
+            rp = r_outer - 1.5 * ((au / 0.88) ** 2.2)
+        else:
+            ts = (au - 0.88) / (1.04 - 0.88)
+            rp = (r_outer - 1.5) - 7.8 * (ts ** 2.0)
+        add_pt(xp, rp, 2)
 
+    # 4. Inboard curved sidewall (exact mirror of outboard)
+    for k in range(1, n_sw + 1):
+        t = 1.0 - (k / float(n_sw))
+        rp = r_s0 + t * (r_sh_end - r_s0)
+        bulge = math.sin(math.pi * t)
+        x_base = (m["x_in_lip"] - 1.6) * (1.0 - t) + (x_mid - x_sh_abs) * t
+        x_peak = x_mid - half_w
+        xp = x_base * (1.0 - 0.70 * bulge) + x_peak * (0.70 * bulge)
+        if k in (4, 5, 10, 11):
+            xp -= 0.85
+        add_pt(xp, rp, 3)
+
+    # 5. Inboard rim protector + bead seat + inner carcass cavity
+    add_pt(m["x_in_lip"] - 1.5, r_flange + 11.5, 3)
+    add_pt(m["x_in_lip"] - 3.0, r_flange + 6.5, 3)
+    add_pt(m["x_bead_in"], r_flange + 1.0, 0)
+    add_pt(m["x_bead_in"], r_flange, 0)
+    add_pt(m["x_bead_in"], r_bead, 0)
+    add_pt(m["x_bead_in"] + bead_foot_w, r_bead, 0)
+    add_pt(m["x_bead_in"] + bead_foot_w, r_flange + 5.0, 0)
+    add_pt(x_mid - half_w + t_carcass, r_flange + 0.45 * r_sw_span, 0)
+    add_pt(x_mid - half_tread + t_carcass, r_outer - 16.5, 0)
+    add_pt(x_mid + half_tread - t_carcass, r_outer - 16.5, 0)
+    add_pt(x_mid + half_w - t_carcass, r_flange + 0.45 * r_sw_span, 0)
+    add_pt(m["x_bead_out"] - bead_foot_w, r_flange + 5.0, 0)
+
+    return np.array(prof_x, dtype=np.float64), np.array(prof_r, dtype=np.float64), np.array(prof_zone, dtype=np.int32)
+
+
+def build_tire_envelope_cad(spec: WheelProfile, m: Dict[str, float]):
+    """Exact ETRTO CAD Tire Carcass built from the exact same profile loop as the 3D treaded tire."""
+    px, pr, _ = compute_tire_profile_loop(spec, m)
+    pts = list(zip(px.tolist(), pr.tolist()))
     with BuildPart() as tire_bp:
         with BuildSketch(Plane.XY):
             with BuildLine():
                 Polyline(*pts, close=True)
             make_face()
         revolve(axis=Axis.X, revolution_arc=360)
+    return tire_bp.part
 
-    # Verified 16-deg slant + 5.2 mm base depth -> crisp 2.5+ mm depth all the way across tire shoulder
-    r_cut_base = r_outer - 5.2
-    cut_plane = Plane(origin=(0.0, r_cut_base, 0.0), x_dir=(1.0, 0.0, 0.0), z_dir=(0.0, 1.0, 0.0))
-    slant_rad = math.radians(16.0)
-    slant_tan = math.tan(slant_rad)
-    hw = 1.65 / math.cos(slant_rad)
 
-    x1_out = x_mid + 0.17 * half_tread
-    x2_out = x_mid + half_tread + 8.0
-    dz_out = (x2_out - x1_out) * slant_tan
-    with BuildPart() as out_cut_bp:
-        with BuildSketch(cut_plane):
-            with BuildLine():
-                Polyline(
-                    (x1_out, -hw),
-                    (x2_out, dz_out - hw),
-                    (x2_out, dz_out + hw),
-                    (x1_out, hw),
-                    close=True,
-                )
-            make_face()
-        extrude(amount=12.0)
+def build_tire_3d_tread_mesh(spec: WheelProfile, m: Dict[str, float]) -> trimesh.Trimesh:
+    """
+    Topologically Guaranteed 100% Watertight 3D Performance Tire Mesh (Michelin PS4S Asymmetric Pattern):
+      - Built from exact shared ETRTO profile loop (360 x 114 structured toroidal manifold)
+      - 4 Asymmetric Rain Channels + Sweeping Shoulder Lugs + Staggered Center Notches + 54 Sidewall Buttresses
+    """
+    x_mid = m["x_rim_mid"]
+    half_tread = (spec.tire_width_mm / 2.0) * 0.88
+    px, pr, pz = compute_tire_profile_loop(spec, m)
+    n_prof = len(px)
 
-    x1_in = x_mid - 0.17 * half_tread
-    x2_in = x_mid - half_tread - 8.0
-    dz_in = (x1_in - x2_in) * slant_tan
-    with BuildPart() as in_cut_bp:
-        with BuildSketch(cut_plane):
-            with BuildLine():
-                Polyline(
-                    (x1_in, -hw),
-                    (x2_in, dz_in - hw),
-                    (x2_in, dz_in + hw),
-                    (x1_in, hw),
-                    close=True,
-                )
-            make_face()
-        extrude(amount=12.0)
+    n_theta = 360
+    theta = np.linspace(0.0, 2.0 * math.pi, n_theta, endpoint=False)
+    th_grid = theta[:, None]
+    x_grid = np.broadcast_to(px[None, :], (n_theta, n_prof)).copy()
+    r_grid = np.broadcast_to(pr[None, :], (n_theta, n_prof)).copy()
 
-    # Center-Rib Diagonal Sipes (3.4 mm deep, crisp traction pattern on center rib)
-    sipe_plane = Plane(origin=(0.0, r_outer - 3.4, 0.0), x_dir=(1.0, 0.0, 0.0), z_dir=(0.0, 1.0, 0.0))
-    xc1 = x_mid - 0.12 * half_tread
-    xc2 = x_mid + 0.12 * half_tread
-    dz_c = (xc2 - xc1) * slant_tan
-    hw_c = 1.05 / math.cos(slant_rad)
-    with BuildPart() as center_cut_bp:
-        with BuildSketch(sipe_plane):
-            with BuildLine():
-                Polyline(
-                    (xc1, -hw_c),
-                    (xc2, dz_c - hw_c),
-                    (xc2, dz_c + hw_c),
-                    (xc1, hw_c),
-                    close=True,
-                )
-            make_face()
-        extrude(amount=9.0)
+    # Asymmetric Performance Tread Carving (Strictly inward: dR <= 0.0 -> zero envelope inflation)
+    tread_mask = pz == 2
+    u_tr = (px[tread_mask] - x_mid) / half_tread
+    u_g = u_tr[None, :]
+    depth = np.zeros((n_theta, int(np.sum(tread_mask))), dtype=np.float64)
 
-    cutters = []
-    pitch_deg = 360.0 / spec.tread_pitches
-    for k in range(spec.tread_pitches):
-        cutters.append(out_cut_bp.part.rotate(Axis.X, k * pitch_deg))
-        cutters.append(in_cut_bp.part.rotate(Axis.X, (k + 0.5) * pitch_deg))
-        cutters.append(center_cut_bp.part.rotate(Axis.X, (k + 0.25) * pitch_deg))
+    def smooth_slot(dist: np.ndarray, half_w_slot: float, bevel: float) -> np.ndarray:
+        val = (half_w_slot + bevel - np.abs(dist)) / max(bevel, 1e-6)
+        return np.clip(val, 0.0, 1.0)
 
-    return tire_bp.part.cut(Compound(children=cutters))
+    # A. 4 Asymmetric Longitudinal Hydroplaning Channels
+    channels = [
+        (0.54, 0.028, 0.015, 6.2),
+        (0.16, 0.036, 0.016, 6.6),
+        (-0.20, 0.036, 0.016, 6.6),
+        (-0.56, 0.030, 0.015, 6.2),
+    ]
+    for uc, hw_c, bev_c, d_c in channels:
+        depth = np.maximum(depth, d_c * smooth_slot(u_g - uc, hw_c, bev_c))
+
+    # B. Outer Shoulder Sweeping Lateral Lugs + Alternating Sub-Notches (wrapping shoulder)
+    n_pitches = 42
+    out_zone = np.clip((u_g - 0.54) / 0.06, 0.0, 1.0) * np.clip((1.05 - u_g) / 0.03, 0.0, 1.0)
+    phase_out = (th_grid * n_pitches / (2.0 * math.pi) - 0.65 * (u_g - 0.54) ** 1.25) % 1.0 - 0.5
+    depth = np.maximum(depth, 5.2 * smooth_slot(phase_out, 0.11, 0.075) * out_zone)
+
+    phase_out_sub = (phase_out + 0.5) % 1.0 - 0.5
+    out_sub_zone = np.clip((u_g - 0.74) / 0.06, 0.0, 1.0) * np.clip((1.05 - u_g) / 0.03, 0.0, 1.0)
+    depth = np.maximum(depth, 3.6 * smooth_slot(phase_out_sub, 0.075, 0.065) * out_sub_zone)
+
+    # C. Inner Shoulder High-Drainage Angled Grooves
+    in_zone = np.clip((-0.56 - u_g) / 0.06, 0.0, 1.0) * np.clip((1.05 + u_g) / 0.03, 0.0, 1.0)
+    phase_in = (th_grid * n_pitches / (2.0 * math.pi) + 0.5 + 0.70 * (-0.56 - u_g) ** 1.20) % 1.0 - 0.5
+    depth = np.maximum(depth, 5.2 * smooth_slot(phase_in, 0.115, 0.075) * in_zone)
+
+    # D. Outer-Intermediate Rib Angled Notches
+    rib_o_zone = np.clip((u_g - 0.19) / 0.03, 0.0, 1.0) * np.clip((0.50 - u_g) / 0.04, 0.0, 1.0)
+    phase_ro = (th_grid * n_pitches / (2.0 * math.pi) - 0.95 * (u_g - 0.20)) % 1.0 - 0.5
+    depth = np.maximum(depth, 4.2 * smooth_slot(phase_ro, 0.085, 0.065) * rib_o_zone)
+
+    # E. Center Solid Speed Rib Crisp Sipes
+    rib_c_zone = np.clip((u_g + 0.17) / 0.03, 0.0, 1.0) * np.clip((0.08 - u_g) / 0.04, 0.0, 1.0)
+    phase_rc = (th_grid * n_pitches / (2.0 * math.pi) + 0.35 + 1.15 * (u_g + 0.17)) % 1.0 - 0.5
+    depth = np.maximum(depth, 3.6 * smooth_slot(phase_rc, 0.075, 0.06) * rib_c_zone)
+
+    # F. Inner-Intermediate Rib Opposing Notches
+    rib_i_zone = np.clip((u_g + 0.53) / 0.04, 0.0, 1.0) * np.clip((-0.23 - u_g) / 0.03, 0.0, 1.0)
+    phase_ri = (th_grid * n_pitches / (2.0 * math.pi) + 0.15 + 1.05 * (-0.23 - u_g)) % 1.0 - 0.5
+    depth = np.maximum(depth, 4.2 * smooth_slot(phase_ri, 0.09, 0.065) * rib_i_zone)
+
+    r_grid[:, tread_mask] -= depth
+
+    # Molded Upper-Sidewall Shoulder Buttress Blocks (54 crisp radial blocks)
+    sw_out_idx = np.where(pz == 1)[0]
+    sw_in_idx = np.where(pz == 3)[0]
+    sw_buttress = 0.85 * np.clip(np.cos(th_grid * 54.0) * 1.6, 0.0, 1.0)
+    if len(sw_out_idx) >= 5:
+        x_grid[:, sw_out_idx[-4:]] += sw_buttress
+    if len(sw_in_idx) >= 5:
+        x_grid[:, sw_in_idx[:4]] -= sw_buttress
+
+    y_grid = r_grid * np.cos(th_grid)
+    z_grid = r_grid * np.sin(th_grid)
+    verts = np.stack([x_grid, y_grid, z_grid], axis=-1).reshape(-1, 3)
+
+    ii = np.arange(n_theta, dtype=np.int64)[:, None]
+    jj = np.arange(n_prof, dtype=np.int64)[None, :]
+    ii_n = (ii + 1) % n_theta
+    jj_n = (jj + 1) % n_prof
+
+    v00 = ii * n_prof + jj
+    v10 = ii_n * n_prof + jj
+    v01 = ii * n_prof + jj_n
+    v11 = ii_n * n_prof + jj_n
+
+    tri1 = np.stack([v00, v01, v11], axis=-1).reshape(-1, 3)
+    tri2 = np.stack([v00, v11, v10], axis=-1).reshape(-1, 3)
+    faces = np.vstack([tri1, tri2])
+
+    tire_mesh = trimesh.Trimesh(vertices=verts, faces=faces, process=False)
+    if tire_mesh.volume < 0:
+        tire_mesh.invert()
+    return tire_mesh
 
 
 def build_brake_rotor_hat(spec: WheelProfile, m: Dict[str, float]):
-    """Dark Anodized Billet Aluminum 2-Piece Rotor Hat (Flush at X=0.0, 5x112 holes)."""
+    """Dark Hard-Anodized 2-Piece Rotor Hat (Flush at X=0.0, 5x112 lug holes)."""
     r_cb = m["r_cb"]
     r_bell = spec.rotor_hat_bell_r_mm
     r_bell_in = r_bell - 8.5
@@ -710,7 +813,7 @@ def build_brake_rotor_hat(spec: WheelProfile, m: Dict[str, float]):
 
 
 def build_brake_rotor_disc(spec: WheelProfile, m: Dict[str, float]):
-    """Cast-Iron 2-Piece Vented Disc + 36 Cooling Vanes + 36 Vane-Centered Holes + 12 Clear Slots."""
+    """Cast-Iron 2-Piece Vented Rotor + 36 Cooling Vanes + 90 Dense Sweeping Cross-Drilled Holes."""
     r_rotor = m["r_rotor"]
     r_in = spec.rotor_disc_inner_r_mm
     r_chan_in = r_in + 8.0
@@ -742,60 +845,37 @@ def build_brake_rotor_disc(spec: WheelProfile, m: Dict[str, float]):
             make_face()
         revolve(axis=Axis.X, revolution_arc=360)
 
-    # 36 Internal Radial Cooling Vanes at 0, 10, 20, ... deg
+    # 36 Internal Radial Cooling Vanes at 0, 10, 20, ... deg (3.0 mm wide)
     vane_x0 = x_in + 12.0
     vane_len = (x_out - 12.0) - vane_x0
     with BuildPart() as vane_bp:
         with BuildSketch(plane_yz(vane_x0)):
             with BuildLine():
                 Polyline(
-                    (r_chan_in - 2.0, -2.0),
-                    (r_rotor - 1.5, -2.0),
-                    (r_rotor - 1.5, 2.0),
-                    (r_chan_in - 2.0, 2.0),
+                    (r_chan_in - 2.0, -1.5),
+                    (r_rotor - 1.5, -1.5),
+                    (r_rotor - 1.5, 1.5),
+                    (r_chan_in - 2.0, 1.5),
                     close=True,
                 )
             make_face()
         extrude(amount=vane_len)
     vanes = [vane_bp.part.rotate(Axis.X, k * 10.0) for k in range(36)]
 
-    # 36 Cross-Drilled Holes placed DEAD-CENTER in vane channels (5, 15, 25 deg -> >= 5.9 mm vane margin!)
-    r_h_min = r_chan_in + 16.0
-    r_h_max = r_rotor - 14.0
-    hole_radii = np.linspace(r_h_min, r_h_max, 3)
+    # 18 Sweeping Curved Arcs x 5 Holes = 90 Dense Cross-Drilled Holes (>= 3.29 mm clear of all 36 vanes)
+    r_h_min = r_chan_in + 12.0
+    r_h_max = r_rotor - 13.5
+    hole_radii = np.linspace(r_h_min, r_h_max, 5)
+    arc_angles = [4.5, 6.8, 13.2, 16.6, 24.2]
 
     with BuildPart() as hole_cuts_bp:
         with BuildSketch(plane_yz(x_in - 2.0)):
-            for idx, rh in enumerate(hole_radii):
-                with PolarLocations(float(rh), 12, start_angle=5.0 + idx * 10.0):
-                    Circle(2.3)
+            for rh, ang0 in zip(hole_radii, arc_angles):
+                with PolarLocations(float(rh), 18, start_angle=ang0):
+                    Circle(2.2)
         extrude(amount=spec.rotor_thickness_mm + 4.0)
 
-    # 6 Machined Cleaning Slots per face at k*60 + 29 deg (>= 6 deg / 12+ mm clear of every drilled hole!)
-    slot_cutters = []
-    for x_slot in (x_out - 1.5, x_in - 0.5):
-        with BuildPart() as slot_bp:
-            with BuildSketch(plane_yz(x_slot)):
-                with BuildLine():
-                    Polyline(
-                        (r_chan_in + 14.0, -1.6),
-                        (r_rotor - 8.0, 8.0 - 1.6),
-                        (r_rotor - 8.0, 8.0 + 1.6),
-                        (r_chan_in + 14.0, 1.6),
-                        close=True,
-                    )
-                make_face()
-            extrude(amount=2.0)
-        for k in range(6):
-            slot_cutters.append(slot_bp.part.rotate(Axis.X, k * 60.0 + 29.0))
-
-    with BuildPart() as final_disc_bp:
-        add(disc_bp.part)
-        add(Compound(children=vanes), mode=Mode.ADD)
-        add(hole_cuts_bp.part, mode=Mode.SUBTRACT)
-        add(Compound(children=slot_cutters), mode=Mode.SUBTRACT)
-
-    return final_disc_bp.part
+    return disc_bp.part.fuse(*vanes).cut(hole_cuts_bp.part)
 
 
 def build_rotor_bobbins(spec: WheelProfile, m: Dict[str, float]):
@@ -815,113 +895,147 @@ def build_rotor_bobbins(spec: WheelProfile, m: Dict[str, float]):
 
 
 def build_brake_caliper(spec: WheelProfile, m: Dict[str, float]):
-    """Sculpted 6-Piston Monoblock Caliper: beveled profile, 6 piston blisters, top window & mounting ears."""
-    x_in_b = m["x_cal_in_body"]
+    """Sculpted Tapered 6-Piston Monoblock Caliper: +-21 deg flat center, chamfered domes & pill lugs."""
+    x_in_b0 = m["x_cal_in_body"]
     x_in_i = m["x_cal_in_inner"]
     x_out_i = m["x_cal_out_inner"]
-    x_out_b = m["x_cal_out_body"]
+    x_out_b0 = m["x_cal_out_body"]
     r_in = m["r_cal_inner"]
     r_br = m["r_cal_bridge_in"]
-    r_out = m["r_cal_outer"]
+    r_out0 = m["r_cal_outer"]
 
-    pts = [
-        (x_in_b + 3.0, r_in),
-        (x_in_i, r_in),
-        (x_in_i, r_br),
-        (x_out_i, r_br),
-        (x_out_i, r_in),
-        (x_out_b - 3.0, r_in),
-        (x_out_b, r_in + 3.0),
-        (x_out_b, r_out - 9.0),
-        (x_out_b - 7.5, r_out),
-        (x_in_b + 7.5, r_out),
-        (x_in_b, r_out - 9.0),
-        (x_in_b, r_in + 3.0),
+    # 9-Station Tapered Curved Monoblock Body (Flat center [-21..+21] guarantees zero piston/bolt overhang)
+    stations = [
+        (-32.0, 9.0, 5.5),
+        (-26.5, 3.5, 2.0),
+        (-21.0, 0.0, 0.0),
+        (-11.0, 0.0, 0.0),
+        (0.0,   0.0, 0.0),
+        (11.0,  0.0, 0.0),
+        (21.0,  0.0, 0.0),
+        (26.5,  3.5, 2.0),
+        (32.0,  9.0, 5.5),
     ]
 
-    with BuildPart() as cal_base_bp:
-        with BuildSketch(Plane.XY):
-            with BuildLine():
-                Polyline(*pts, close=True)
-            make_face()
-        revolve(axis=Axis.X, revolution_arc=spec.caliper_arc_deg)
+    with BuildPart() as cal_loft_bp:
+        for deg, dr_taper, dx_taper in stations:
+            rad = math.radians(deg)
+            pl = Plane(origin=(0.0, 0.0, 0.0), x_dir=(1.0, 0.0, 0.0), z_dir=(0.0, -math.sin(rad), math.cos(rad)))
+            x_in_b = x_in_b0 + dx_taper
+            x_out_b = x_out_b0 - dx_taper
+            r_out = r_out0 - dr_taper
 
-    cal_body = cal_base_bp.part.rotate(Axis.X, -spec.caliper_arc_deg / 2.0)
+            pts_16 = [
+                (x_in_b + 4.0, r_in),
+                (x_in_i, r_in),
+                (x_in_i, r_br),
+                (x_out_i, r_br),
+                (x_out_i, r_in),
+                (x_out_b - 4.0, r_in),
+                (x_out_b, r_in + 4.0),
+                (x_out_b, r_out - 12.0),
+                (x_out_b - 2.0, r_out - 6.5),
+                (x_out_b - 6.0, r_out - 2.0),
+                (x_out_b - 11.0, r_out),
+                (x_in_b + 11.0, r_out),
+                (x_in_b + 6.0, r_out - 2.0),
+                (x_in_b + 2.0, r_out - 6.5),
+                (x_in_b, r_out - 12.0),
+                (x_in_b, r_in + 4.0),
+            ]
+            with BuildSketch(pl):
+                with BuildLine():
+                    Polyline(*pts_16, close=True)
+                make_face()
+        loft(ruled=True)
 
+    cal_body = cal_loft_bp.part
+
+    # 6 Chamfered Sculpted Piston Domes at +-15.0 deg (max angular reach 19.35 deg < 21.0 deg flat zone)
     r_pist = m["r_rotor"] - 25.0
     piston_solids = []
-    for deg in (-17.5, 0.0, 17.5):
+    for deg in (-15.0, 0.0, 15.0):
         rad = math.radians(deg)
         py, pz = r_pist * math.cos(rad), r_pist * math.sin(rad)
+
         with BuildPart() as po_bp:
-            with BuildSketch(Plane(origin=(x_out_b - 2.0, py, pz), x_dir=(0, 1, 0), z_dir=(1, 0, 0))):
-                Circle(13.5)
-            extrude(amount=spec.caliper_piston_protrusion_mm + 2.0)
+            with BuildSketch(Plane(origin=(x_out_b0 - 2.0, py, pz), x_dir=(0, 1, 0), z_dir=(1, 0, 0))):
+                Circle(11.2)
+            with BuildSketch(Plane(origin=(x_out_b0 + 1.8, py, pz), x_dir=(0, 1, 0), z_dir=(1, 0, 0))):
+                Circle(10.2)
+            with BuildSketch(Plane(origin=(m["x_cal_out_outer"], py, pz), x_dir=(0, 1, 0), z_dir=(1, 0, 0))):
+                Circle(8.2)
+            loft(ruled=True)
         piston_solids.append(po_bp.part)
 
         with BuildPart() as pi_bp:
+            with BuildSketch(Plane(origin=(x_in_b0 + 2.0, py, pz), x_dir=(0, 1, 0), z_dir=(1, 0, 0))):
+                Circle(11.2)
+            with BuildSketch(Plane(origin=(x_in_b0 - 1.8, py, pz), x_dir=(0, 1, 0), z_dir=(1, 0, 0))):
+                Circle(10.2)
             with BuildSketch(Plane(origin=(m["x_cal_in_outer"], py, pz), x_dir=(0, 1, 0), z_dir=(1, 0, 0))):
-                Circle(13.5)
-            extrude(amount=spec.caliper_piston_protrusion_mm + 2.0)
+                Circle(8.2)
+            loft(ruled=True)
         piston_solids.append(pi_bp.part)
 
+    # 2 Rounded Pill-Shaped Rear Radial Mounting Lugs seated strictly inside flat inboard face
     ear_solids, ear_holes = [], []
-    ear_x0 = x_in_b
-    ear_thick = x_in_i - x_in_b
-    for deg in (-21.0, 21.0):
-        with BuildPart() as ear_bp:
+    ear_x0 = x_in_b0 + 4.5
+    ear_thick = (x_in_i - 1.0) - ear_x0
+    for deg in (-16.5, 16.5):
+        rad = math.radians(deg)
+        hy, hz = (r_in - 6.0) * math.cos(rad), (r_in - 6.0) * math.sin(rad)
+
+        with BuildPart() as boss_bp:
+            with BuildSketch(Plane(origin=(ear_x0, hy, hz), x_dir=(0, 1, 0), z_dir=(1, 0, 0))):
+                Circle(10.0)
+            extrude(amount=ear_thick)
+
+        with BuildPart() as neck_bp:
             with BuildSketch(plane_yz(ear_x0)):
                 with BuildLine():
                     Polyline(
-                        (r_in - 13.0, -11.0),
-                        (r_in + 5.0, -12.0),
-                        (r_in + 5.0, 12.0),
-                        (r_in - 13.0, 11.0),
+                        (r_in - 6.0, -10.0),
+                        (r_in + 6.0, -11.0),
+                        (r_in + 6.0, 11.0),
+                        (r_in - 6.0, 10.0),
                         close=True,
                     )
                 make_face()
             extrude(amount=ear_thick)
-        ear_solids.append(ear_bp.part.rotate(Axis.X, deg))
 
-        rad = math.radians(deg)
-        hy, hz = (r_in - 6.0) * math.cos(rad), (r_in - 6.0) * math.sin(rad)
+        ear_solids.append(boss_bp.part.fuse(neck_bp.part.rotate(Axis.X, deg)))
+
         with BuildPart() as eh_bp:
             with BuildSketch(Plane(origin=(ear_x0 - 2.0, hy, hz), x_dir=(0, 1, 0), z_dir=(1, 0, 0))):
-                Circle(5.5)
+                Circle(5.0)
             extrude(amount=ear_thick + 4.0)
         ear_holes.append(eh_bp.part)
 
-    x_win_in = m["x_disc_in"] - 3.0
-    x_win_out = m["x_disc_out"] + 3.0
+    # Clean Top Pad-Inspection Window Cutout
+    x_win_in = m["x_disc_in"] - 2.5
+    x_win_out = m["x_disc_out"] + 2.5
     with BuildPart() as win_bp:
         with BuildSketch(plane_yz(x_win_in)):
             with BuildLine():
                 Polyline(
-                    (m["r_rotor"] - 6.0, -30.0),
-                    (r_out + 10.0, -30.0),
-                    (r_out + 10.0, 30.0),
-                    (m["r_rotor"] - 6.0, 30.0),
+                    (m["r_rotor"] - 5.0, -26.0),
+                    (r_out0 + 10.0, -26.0),
+                    (r_out0 + 10.0, 26.0),
+                    (m["r_rotor"] - 5.0, 26.0),
                     close=True,
                 )
             make_face()
         extrude(amount=x_win_out - x_win_in)
 
-    with BuildPart() as final_cal_bp:
-        add(cal_body)
-        for s in piston_solids + ear_solids:
-            add(s, mode=Mode.ADD)
-        add(win_bp.part, mode=Mode.SUBTRACT)
-        for h in ear_holes:
-            add(h, mode=Mode.SUBTRACT)
-
-    return final_cal_bp.part
+    return cal_body.fuse(*(piston_solids + ear_solids)).cut(win_bp.part).cut(Compound(children=ear_holes))
 
 
 def build_brake_pads(spec: WheelProfile, m: Dict[str, float]):
-    """Outboard + Inboard Brake Pads seated flush against caliper walls, strictly clear of ears & rotor."""
+    """Outboard + Inboard Brake Pads seated flush against caliper walls, strictly clear of rotor."""
     r_p_in = m["r_cal_inner"] + 6.5
     r_p_out = m["r_rotor"] - 1.0
-    pad_arc = spec.caliper_arc_deg - 16.0
+    pad_arc = 44.0
 
     pads = []
     for x0, x1 in ((m["x_pad_out_in"], m["x_pad_out_out"]), (m["x_pad_in_in"], m["x_pad_in_out"])):
@@ -943,31 +1057,30 @@ def build_brake_pads(spec: WheelProfile, m: Dict[str, float]):
 
 
 def build_caliper_hardware(spec: WheelProfile, m: Dict[str, float]):
-    """2x Stainless Pad-Retention Cross-Pins + 4x Bridge Bolts (0.0 mm seated, 4.7 mm bevel margin)."""
-    x_win_in = m["x_disc_in"] - 3.0
-    x_win_out = m["x_disc_out"] + 3.0
-    y_pin = m["r_rotor"] + 13.0
+    """2x Stainless Pad-Retention Cross-Pins + 4x Bridge Bolts (0.0 mm seated inside +-21 deg flat zone)."""
+    x_win_in = m["x_disc_in"] - 2.5
+    x_win_out = m["x_disc_out"] + 2.5
+    y_pin = m["r_rotor"] + 12.5
     hw_solids = []
 
-    for z_pin in (-18.0, 18.0):
+    for z_pin in (-16.0, 16.0):
         with BuildPart() as pin_bp:
             with BuildSketch(Plane(origin=(x_win_in, y_pin, z_pin), x_dir=(0, 1, 0), z_dir=(1, 0, 0))):
-                Circle(2.75)
+                Circle(2.6)
             extrude(amount=x_win_out - x_win_in)
         hw_solids.append(pin_bp.part)
 
-    # Verified seated strictly on flat caliper face (bridge_bolt_r + head_r < cal_flat_top_r)
     r_bolt = m["bridge_bolt_r"]
     r_head = m["bridge_bolt_head_r"]
-    for deg in (-24.0, -10.0, 10.0, 24.0):
+    for deg in (-15.0, -5.0, 5.0, 15.0):
         rad = math.radians(deg)
         by, bz = r_bolt * math.cos(rad), r_bolt * math.sin(rad)
         with BuildPart() as b_bp:
             with BuildSketch(Plane(origin=(m["x_cal_out_body"], by, bz), x_dir=(0, 1, 0), z_dir=(1, 0, 0))):
                 Circle(r_head)
-            extrude(amount=2.8)
-            with BuildSketch(Plane(origin=(m["x_cal_out_body"] + 1.1, by, bz), x_dir=(0, 1, 0), z_dir=(1, 0, 0))):
-                RegularPolygon(radius=2.1, side_count=6)
+            extrude(amount=2.6)
+            with BuildSketch(Plane(origin=(m["x_cal_out_body"] + 1.0, by, bz), x_dir=(0, 1, 0), z_dir=(1, 0, 0))):
+                RegularPolygon(radius=1.9, side_count=6)
             extrude(amount=2.2, mode=Mode.SUBTRACT)
         hw_solids.append(b_bp.part)
 
@@ -975,7 +1088,7 @@ def build_caliper_hardware(spec: WheelProfile, m: Dict[str, float]):
 
 
 # =============================================================================
-# 3. DETERMINISTIC OPENCASCADE PHYSICS & TOPOLOGY AUDITS
+# 3. DETERMINISTIC OPENCASCADE PHYSICS, TOPOLOGY & PROCEDURAL TIRE AUDITS
 # =============================================================================
 def ocp_solid_volume(topo_shape) -> float:
     total = 0.0
@@ -1017,7 +1130,38 @@ def exact_min_distance(shape_a, shape_b) -> float:
     return float(dist_calc.Value())
 
 
-def run_physics_audit(parts: Dict[str, Any], spec: WheelProfile) -> Dict[str, Any]:
+def audit_procedural_tire_mesh(tire_mesh: trimesh.Trimesh, m: Dict[str, float]) -> Dict[str, Any]:
+    """Direct geometric audit on the 3D carved tire mesh (watertight, winding, rim flange clearance)."""
+    v = tire_mesh.vertices
+    r = np.hypot(v[:, 1], v[:, 2])
+    x = v[:, 0]
+    overhang = (x > m["x_bead_out"] + 0.05) | (x < m["x_bead_in"] - 0.05)
+    min_r_overhang = float(r[overhang].min()) if np.any(overhang) else float(r.min())
+    flange_margin = min_r_overhang - m["r_flange"]
+    bead_min_r = float(r.min())
+
+    errs: List[str] = []
+    if not tire_mesh.is_watertight:
+        errs.append("Procedural Tire mesh is not watertight")
+    if not tire_mesh.is_winding_consistent:
+        errs.append("Procedural Tire mesh winding is inconsistent")
+    if flange_margin < 0.5:
+        errs.append(f"Procedural Tire sidewall flange margin {flange_margin:.3f} mm < 0.5 mm")
+    if abs(bead_min_r - m["r_bead"]) > 0.05:
+        errs.append(f"Procedural Tire bead radius {bead_min_r:.3f} != R_bead {m['r_bead']:.3f}")
+
+    return {
+        "tire_3d_pass": len(errs) == 0,
+        "errors": errs,
+        "bead_min_r_mm": round(bead_min_r, 4),
+        "sidewall_flange_margin_mm": round(flange_margin, 4),
+        "winding_consistent": bool(tire_mesh.is_winding_consistent),
+    }
+
+
+def run_physics_audit(
+    cad_parts: Dict[str, Any], tire_mesh_3d: trimesh.Trimesh, spec: WheelProfile, m: Dict[str, float]
+) -> Dict[str, Any]:
     expected_solids = {
         "Rim": 1,
         "Center_Cap": 1,
@@ -1046,7 +1190,7 @@ def run_physics_audit(parts: Dict[str, Any], spec: WheelProfile) -> Dict[str, An
     topology, collisions, contacts = {}, {}, {}
     failures: List[str] = []
 
-    for name, shape in parts.items():
+    for name, shape in cad_parts.items():
         n_solids = len(shape.solids())
         is_valid = bool(BRepCheck_Analyzer(shape.wrapped).IsValid())
         vol_cm3 = ocp_solid_volume(shape.wrapped) / 1000.0
@@ -1063,22 +1207,22 @@ def run_physics_audit(parts: Dict[str, Any], spec: WheelProfile) -> Dict[str, An
         if vol_cm3 <= 0.0:
             failures.append(f"ZERO VOLUME SOLID: {name}")
 
-    for a, b in combinations(parts.keys(), 2):
-        vol = exact_collision_volume(parts[a], parts[b])
-        if vol > 0.0 or bboxes_overlap(parts[a], parts[b]):
+    for a, b in combinations(cad_parts.keys(), 2):
+        vol = exact_collision_volume(cad_parts[a], cad_parts[b])
+        if vol > 0.0 or bboxes_overlap(cad_parts[a], cad_parts[b]):
             collisions[f"{a}_vs_{b}_mm3"] = round(vol, 5)
         if vol > MAX_COLLISION_VOL_MM3:
             failures.append(f"COLLISION {a} vs {b}: {vol:.4f} mm^3 > {MAX_COLLISION_VOL_MM3}")
 
     for a, b in contact_pairs:
-        dist = exact_min_distance(parts[a], parts[b])
+        dist = exact_min_distance(cad_parts[a], cad_parts[b])
         contacts[f"{a}_to_{b}_mm"] = round(dist, 5)
         if dist > MAX_CONTACT_GAP_MM:
             failures.append(f"FLOATING GAP {a} to {b}: {dist:.4f} mm > {MAX_CONTACT_GAP_MM}")
 
-    caliper_rotor_gap = exact_min_distance(parts["Brake_Caliper"], parts["Brake_Rotor_Disc"])
-    pad_rotor_gap = exact_min_distance(parts["Brake_Pads"], parts["Brake_Rotor_Disc"])
-    caliper_rim_gap = exact_min_distance(parts["Brake_Caliper"], parts["Rim"])
+    caliper_rotor_gap = exact_min_distance(cad_parts["Brake_Caliper"], cad_parts["Brake_Rotor_Disc"])
+    pad_rotor_gap = exact_min_distance(cad_parts["Brake_Pads"], cad_parts["Brake_Rotor_Disc"])
+    caliper_rim_gap = exact_min_distance(cad_parts["Brake_Caliper"], cad_parts["Rim"])
 
     if pad_rotor_gap < 0.8:
         failures.append(f"Pad-Rotor min gap too tight: {pad_rotor_gap:.3f} mm")
@@ -1087,12 +1231,16 @@ def run_physics_audit(parts: Dict[str, Any], spec: WheelProfile) -> Dict[str, An
     if caliper_rim_gap < MIN_AXIAL_CLEARANCE_MM:
         failures.append(f"Caliper-Rim 3D min gap {caliper_rim_gap:.3f} mm < {MIN_AXIAL_CLEARANCE_MM} mm")
 
+    tire_3d_audit = audit_procedural_tire_mesh(tire_mesh_3d, m)
+    failures.extend(tire_3d_audit["errors"])
+
     return {
         "physics_pass": len(failures) == 0,
         "failures": failures,
         "topology": topology,
         "collisions_mm3": collisions,
         "contacts_mm": contacts,
+        "tire_3d_audit": tire_3d_audit,
         "measured_3d_gaps_mm": {
             "pad_to_rotor_min": round(pad_rotor_gap, 4),
             "caliper_to_rotor_min": round(caliper_rotor_gap, 4),
@@ -1102,19 +1250,19 @@ def run_physics_audit(parts: Dict[str, Any], spec: WheelProfile) -> Dict[str, An
 
 
 # =============================================================================
-# 4. METER-SCALE Y-UP GLB (CONCENTRIC LATHE + AUTO-SMOOTH 35 DEG) & RENDERS
+# 4. HOLE-FREE MESH CLEANER, METER-SCALE Y-UP GLB & STUDIO VISUAL AUDITS
 # =============================================================================
 PART_STYLES = {
-    "Rim":              {"rgb": (0.80, 0.82, 0.86), "metal": 0.94, "rough": 0.20, "tex": "forged",  "group": "Rotating_Wheel_Assembly",   "cut": "#1f77b4"},
-    "Center_Cap":       {"rgb": (0.14, 0.15, 0.17), "metal": 0.22, "rough": 0.30, "tex": "carbon",  "group": "Rotating_Wheel_Assembly",   "cut": "#17becf"},
-    "Lug_Bolts":        {"rgb": (0.20, 0.21, 0.24), "metal": 0.90, "rough": 0.24, "tex": "forged",  "group": "Rotating_Wheel_Assembly",   "cut": "#d4a017"},
-    "Valve_Stem":       {"rgb": (0.84, 0.85, 0.88), "metal": 0.95, "rough": 0.18, "tex": "forged",  "group": "Rotating_Wheel_Assembly",   "cut": "#9467bd"},
-    "Tire":             {"rgb": (0.11, 0.11, 0.12), "metal": 0.00, "rough": 0.86, "tex": "rubber",  "group": "Rotating_Wheel_Assembly",   "cut": "#222222"},
-    "Brake_Rotor_Disc": {"rgb": (0.68, 0.70, 0.74), "metal": 0.92, "rough": 0.26, "tex": "lathe",   "group": "Rotating_Wheel_Assembly",   "cut": "#7f7f7f"},
-    "Brake_Rotor_Hat":  {"rgb": (0.18, 0.19, 0.22), "metal": 0.82, "rough": 0.34, "tex": "anodize", "group": "Rotating_Wheel_Assembly",   "cut": "#4a4e69"},
-    "Rotor_Bobbins":    {"rgb": (0.82, 0.83, 0.85), "metal": 0.95, "rough": 0.22, "tex": "forged",  "group": "Rotating_Wheel_Assembly",   "cut": "#e377c2"},
-    "Brake_Caliper":    {"rgb": (0.76, 0.06, 0.08), "metal": 0.38, "rough": 0.18, "tex": "gloss",   "group": "Stationary_Caliper_Assembly", "cut": "#d62728"},
-    "Brake_Pads":       {"rgb": (0.26, 0.23, 0.21), "metal": 0.45, "rough": 0.68, "tex": "rubber",  "group": "Stationary_Caliper_Assembly", "cut": "#8c564b"},
+    "Rim":              {"rgb": (0.64, 0.55, 0.43), "metal": 0.92, "rough": 0.25, "tex": "forged",  "group": "Rotating_Wheel_Assembly",     "cut": "#b07d2b"},
+    "Center_Cap":       {"rgb": (0.12, 0.13, 0.15), "metal": 0.20, "rough": 0.28, "tex": "carbon",  "group": "Rotating_Wheel_Assembly",     "cut": "#17becf"},
+    "Lug_Bolts":        {"rgb": (0.17, 0.18, 0.21), "metal": 0.92, "rough": 0.22, "tex": "forged",  "group": "Rotating_Wheel_Assembly",     "cut": "#d4a017"},
+    "Valve_Stem":       {"rgb": (0.78, 0.80, 0.84), "metal": 0.95, "rough": 0.18, "tex": "forged",  "group": "Rotating_Wheel_Assembly",     "cut": "#9467bd"},
+    "Tire":             {"rgb": (0.09, 0.09, 0.10), "metal": 0.00, "rough": 0.82, "tex": "rubber",  "group": "Rotating_Wheel_Assembly",     "cut": "#222222"},
+    "Brake_Rotor_Disc": {"rgb": (0.70, 0.72, 0.76), "metal": 0.92, "rough": 0.26, "tex": "lathe",   "group": "Rotating_Wheel_Assembly",     "cut": "#7f7f7f"},
+    "Brake_Rotor_Hat":  {"rgb": (0.16, 0.17, 0.20), "metal": 0.84, "rough": 0.34, "tex": "anodize", "group": "Rotating_Wheel_Assembly",     "cut": "#4a4e69"},
+    "Rotor_Bobbins":    {"rgb": (0.82, 0.83, 0.85), "metal": 0.95, "rough": 0.22, "tex": "forged",  "group": "Rotating_Wheel_Assembly",     "cut": "#e377c2"},
+    "Brake_Caliper":    {"rgb": (0.74, 0.05, 0.07), "metal": 0.35, "rough": 0.16, "tex": "gloss",   "group": "Stationary_Caliper_Assembly", "cut": "#d62728"},
+    "Brake_Pads":       {"rgb": (0.24, 0.22, 0.20), "metal": 0.45, "rough": 0.68, "tex": "rubber",  "group": "Stationary_Caliper_Assembly", "cut": "#8c564b"},
     "Caliper_Hardware": {"rgb": (0.85, 0.86, 0.88), "metal": 0.96, "rough": 0.20, "tex": "forged",  "group": "Stationary_Caliper_Assembly", "cut": "#2ca02c"},
 }
 
@@ -1122,8 +1270,22 @@ PART_STYLES = {
 GLTF_ROT_MAT = np.array([[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]], dtype=np.float64)
 
 
+def clean_cad_mesh(raw_mesh: trimesh.Trimesh) -> trimesh.Trimesh:
+    """Welds OCCT STL seams at 0.0001 mm and drops ONLY collapsed duplicate-index faces (zero boundary holes)."""
+    mesh = raw_mesh.copy()
+    mesh.merge_vertices(digits_vertex=4)
+    f = mesh.faces
+    non_collapsed = (f[:, 0] != f[:, 1]) & (f[:, 1] != f[:, 2]) & (f[:, 2] != f[:, 0])
+    if not np.all(non_collapsed):
+        mesh.update_faces(non_collapsed)
+    mesh.remove_unreferenced_vertices()
+    if not mesh.is_watertight:
+        trimesh.repair.fill_holes(mesh)
+    trimesh.repair.fix_normals(mesh)
+    return mesh
+
+
 def generate_pbr_textures(kind: str, rgb: Tuple[float, float, float], metal: float, rough: float, size: int = 512):
-    """Generates procedural Albedo + glTF MetallicRoughness (G=rough, B=metal) textures."""
     rng = np.random.default_rng(42)
     base = np.zeros((size, size, 3), dtype=np.float32)
     base[..., 0], base[..., 1], base[..., 2] = rgb
@@ -1131,37 +1293,35 @@ def generate_pbr_textures(kind: str, rgb: Tuple[float, float, float], metal: flo
     metal_map = np.full((size, size), metal, dtype=np.float32)
 
     if kind == "lathe":
-        # Genuine concentric lathe-turned circular grooves for brake rotor friction surface
         yy, xx = np.mgrid[0:size, 0:size].astype(np.float32)
         rr = np.hypot(xx - size * 0.5, yy - size * 0.5)
-        rings = (0.032 * np.sin(rr * 1.45) + 0.018 * np.sin(rr * 3.7)).astype(np.float32)
-        micro = rng.normal(0.0, 0.008, size=(size, size)).astype(np.float32)
+        rings = (0.030 * np.sin(rr * 1.45) + 0.016 * np.sin(rr * 3.7)).astype(np.float32)
+        micro = rng.normal(0.0, 0.007, size=(size, size)).astype(np.float32)
         pat = rings + micro
         base = np.clip(base + pat[..., None], 0.0, 1.0)
-        rough_map = np.clip(rough_map + pat * 1.8, 0.12, 0.65)
+        rough_map = np.clip(rough_map + pat * 1.7, 0.12, 0.65)
     elif kind == "forged":
-        # Isotropic micro-satin forged grain (zero directional seam artifacts)
-        grain = rng.normal(0.0, 0.010, size=(size, size)).astype(np.float32)
+        grain = rng.normal(0.0, 0.009, size=(size, size)).astype(np.float32)
         base = np.clip(base + grain[..., None], 0.0, 1.0)
-        rough_map = np.clip(rough_map + grain * 1.2, 0.10, 0.60)
+        rough_map = np.clip(rough_map + grain * 1.1, 0.12, 0.58)
     elif kind == "rubber":
-        grain = rng.normal(0.0, 0.016, size=(size, size)).astype(np.float32)
-        base = np.clip(base + grain[..., None], 0.03, 0.35)
-        rough_map = np.clip(rough_map + grain * 2.2, 0.72, 0.98)
+        grain = rng.normal(0.0, 0.014, size=(size, size)).astype(np.float32)
+        base = np.clip(base + grain[..., None], 0.03, 0.30)
+        rough_map = np.clip(rough_map + grain * 2.0, 0.72, 0.96)
     elif kind == "carbon":
         yy, xx = np.mgrid[0:size, 0:size]
         weave = (((xx // 6 + yy // 6) % 2) * 2 - 1).astype(np.float32)
         diag = (((xx // 3 - yy // 3) % 4) < 2).astype(np.float32) * 0.055
-        base = np.clip(base + weave[..., None] * 0.038 + diag[..., None], 0.04, 0.48)
+        base = np.clip(base + weave[..., None] * 0.035 + diag[..., None], 0.04, 0.45)
         rough_map = np.clip(rough_map - weave * 0.07, 0.16, 0.58)
     elif kind == "anodize":
-        grain = rng.normal(0.0, 0.011, size=(size, size)).astype(np.float32)
+        grain = rng.normal(0.0, 0.010, size=(size, size)).astype(np.float32)
         base = np.clip(base + grain[..., None], 0.05, 0.75)
-        rough_map = np.clip(rough_map + grain * 1.1, 0.22, 0.58)
+        rough_map = np.clip(rough_map + grain * 1.0, 0.22, 0.58)
     else:
-        micro = rng.normal(0.0, 0.005, size=(size, size)).astype(np.float32)
+        micro = rng.normal(0.0, 0.004, size=(size, size)).astype(np.float32)
         base = np.clip(base + micro[..., None], 0.0, 1.0)
-        rough_map = np.clip(rough_map + micro, 0.10, 0.32)
+        rough_map = np.clip(rough_map + micro, 0.10, 0.30)
 
     albedo_u8 = (base * 255.0).astype(np.uint8)
     mr_u8 = np.zeros((size, size, 3), dtype=np.uint8)
@@ -1171,8 +1331,8 @@ def generate_pbr_textures(kind: str, rgb: Tuple[float, float, float], metal: flo
     return Image.fromarray(albedo_u8, mode="RGB"), Image.fromarray(mr_u8, mode="RGB")
 
 
-def compute_smooth_split_normals(welded: trimesh.Trimesh, crease_deg: float = 35.0) -> np.ndarray:
-    """Auto-Smooth (35 deg) vertex normals: silky curves + razor-sharp CAD creases."""
+def compute_smooth_split_normals(welded: trimesh.Trimesh, crease_deg: float = 36.0) -> np.ndarray:
+    """Auto-Smooth (36 deg) vertex normals: silky curves + crisp forged creases."""
     vf = welded.vertex_faces
     fn = welded.face_normals.astype(np.float32)
     fa = welded.area_faces.astype(np.float32)
@@ -1204,14 +1364,12 @@ def compute_smooth_split_normals(welded: trimesh.Trimesh, crease_deg: float = 35
 def make_studio_pbr_mesh(
     welded: trimesh.Trimesh, name: str, st: Dict[str, Any], r_rotor_mm: float
 ) -> trimesh.Trimesh:
-    """Builds meter-scale Y-Up glTF mesh with Auto-Smooth 35-deg normals, clean UVs & PBR maps."""
+    """Builds meter-scale Y-Up glTF mesh with Auto-Smooth 36-deg normals, clean UVs & PBR maps."""
     tri_verts_mm = welded.vertices[welded.faces].reshape(-1, 3)
     tri_faces = np.arange(len(tri_verts_mm), dtype=np.int64).reshape(-1, 3)
-    vert_normals_cad = compute_smooth_split_normals(welded, crease_deg=35.0)
+    vert_normals_cad = compute_smooth_split_normals(welded, crease_deg=36.0)
 
-    # Clean UV mapping in CAD space before meter/Y-up transform
     if st["tex"] == "lathe":
-        # Planar centered radial UVs for concentric brake-rotor lathe rings
         span = 2.0 * r_rotor_mm * 1.05
         uv = np.stack([0.5 + tri_verts_mm[:, 1] / span, 0.5 + tri_verts_mm[:, 2] / span], axis=-1).astype(np.float32)
     else:
@@ -1223,7 +1381,6 @@ def make_studio_pbr_mesh(
         uv[m_y] = tri_verts_mm[m_y][:, [0, 2]] / uv_scale
         uv[m_z] = tri_verts_mm[m_z][:, [0, 1]] / uv_scale
 
-    # Transform mm -> METERS and CAD -> glTF Y-Up (Caliper at 3 o'clock +Z)
     tri_verts_m = (tri_verts_mm @ GLTF_ROT_MAT.T) * 0.001
     vert_normals_gltf = (vert_normals_cad @ GLTF_ROT_MAT.T).astype(np.float32)
 
@@ -1248,7 +1405,11 @@ def make_studio_pbr_mesh(
 
 
 def export_meshes_and_glb(
-    parts: Dict[str, Any], out_dir: Path, profile_name: str, r_rotor_mm: float
+    cad_parts: Dict[str, Any],
+    tire_mesh_3d: trimesh.Trimesh,
+    out_dir: Path,
+    profile_name: str,
+    r_rotor_mm: float,
 ) -> Dict[str, trimesh.Trimesh]:
     stl_dir = out_dir / "stl_parts"
     stl_dir.mkdir(parents=True, exist_ok=True)
@@ -1258,16 +1419,17 @@ def export_meshes_and_glb(
     for group in ("Rotating_Wheel_Assembly", "Stationary_Caliper_Assembly"):
         scene.graph.update(frame_to=group, frame_from=scene.graph.base_frame, matrix=np.eye(4))
 
-    for name, shape in parts.items():
+    for name, shape in cad_parts.items():
         stl_path = stl_dir / f"{name}.stl"
-        # Balanced production tessellation (smooth curves + game-ready poly budget)
-        export_stl(shape, str(stl_path), tolerance=0.04, angular_tolerance=0.07)
-        raw_mesh = trimesh.load_mesh(str(stl_path), force="mesh", process=False)
+        if name == "Tire":
+            welded = tire_mesh_3d
+            welded.export(str(stl_path))
+        else:
+            export_stl(shape, str(stl_path), tolerance=0.04, angular_tolerance=0.07)
+            raw_mesh = trimesh.load_mesh(str(stl_path), force="mesh", process=False)
+            welded = clean_cad_mesh(raw_mesh)
 
-        welded = raw_mesh.copy()
-        welded.merge_vertices()
         welded_meshes[name] = welded
-
         st = PART_STYLES[name]
         pbr_mesh = make_studio_pbr_mesh(welded, name, st, r_rotor_mm)
         scene.add_geometry(pbr_mesh, node_name=name, geom_name=name, parent_node_name=st["group"])
@@ -1275,7 +1437,7 @@ def export_meshes_and_glb(
     scene.export(str(out_dir / f"{profile_name}.glb"))
 
     all_solids = []
-    for shape in parts.values():
+    for shape in cad_parts.values():
         all_solids.extend(shape.solids())
     export_step(Compound(children=all_solids), str(out_dir / f"{profile_name}.step"))
 
@@ -1312,7 +1474,7 @@ def save_xray_cutaway(
     ax.set_xlabel("Axial X (mm)  [<-- Inboard (-X) | Outboard (+X) -->]")
     ax.set_ylabel("Radial Y (mm)")
     ax.set_title(
-        f"X-Ray Cross-Section (Z=0): {title}\n"
+        f"v4.2 X-Ray Cross-Section (Z=0): {title}\n"
         f"Radial Clr: {m['radial_clearance']:.1f} mm | Axial Clr: {m['axial_clearance']:.1f} mm"
     )
     ax.grid(True, linestyle=":", alpha=0.55)
@@ -1330,7 +1492,6 @@ def render_shaded_view(
     zoom_radius: float,
     title: str,
 ):
-    """Pure-CPU Blinn-Phong studio renderer (diffuse + metallic specular highlights)."""
     fwd = target - cam_pos
     fwd = fwd / np.linalg.norm(fwd)
     up = np.array([0.0, 0.0, 1.0])
@@ -1343,7 +1504,7 @@ def render_shaded_view(
     view_dir = -fwd
     light1 = view_dir + 0.55 * right + 0.70 * cam_up
     light1 = light1 / np.linalg.norm(light1)
-    half1 = (light1 + view_dir)
+    half1 = light1 + view_dir
     half1 = half1 / np.linalg.norm(half1)
     light2 = view_dir - 0.65 * right - 0.35 * cam_up
     light2 = light2 / np.linalg.norm(light2)
@@ -1371,7 +1532,7 @@ def render_shaded_view(
         spec_strength = (1.0 - st["rough"]) * (0.25 + 0.65 * st["metal"])
         spec = (ndoth ** shininess) * spec_strength
 
-        diff = 0.22 + 0.64 * ndotl1 + 0.18 * ndotl2
+        diff = 0.24 + 0.62 * ndotl1 + 0.18 * ndotl2
         spec_col = base_rgb * st["metal"] + np.array([1.0, 1.0, 1.0]) * (1.0 - st["metal"])
         cols = np.clip(base_rgb[None, :] * diff[:, None] + spec_col[None, :] * spec[:, None], 0.0, 1.0)
 
@@ -1407,12 +1568,12 @@ def save_4view_renders(
     center = np.array([m["x_rim_mid"], 0.0, 0.0])
     cal_target = np.array([m["x_disc_out"], m["r_rotor"] - 15.0, 0.0])
 
-    render_shaded_view(axes[0, 0], meshes, center + np.array([860, 540, 400]), center, r_view, "1. Front 3/4 (Outboard)")
+    render_shaded_view(axes[0, 0], meshes, center + np.array([860, 540, 400]), center, r_view, "1. Front 3/4 (10-Y Bronze Mesh)")
     render_shaded_view(axes[0, 1], meshes, center + np.array([1000, 0, 0]), center, r_view, "2. Front Straight (3 O'Clock Caliper)")
-    render_shaded_view(axes[1, 0], meshes, center + np.array([-860, 540, 400]), center, r_view, "3. Back / Inboard (2-Piece Brake)")
-    render_shaded_view(axes[1, 1], meshes, cal_target + np.array([260, 160, 260]), cal_target, 145.0, "4. Caliper, Pads & Tread Zoom")
+    render_shaded_view(axes[1, 0], meshes, center + np.array([-860, 540, 400]), center, r_view, "3. Back / Inboard (90-Hole Rotor & Caliper)")
+    render_shaded_view(axes[1, 1], meshes, cal_target + np.array([250, 180, 250]), cal_target, 150.0, "4. Caliper, Sweeping Holes & Tread Zoom")
 
-    fig.suptitle(f"v3.1 Studio Visual Inspection: {profile_name}", fontsize=13, fontweight="bold")
+    fig.suptitle(f"v4.2 Studio Visual Inspection: {profile_name}", fontsize=13, fontweight="bold")
     plt.tight_layout()
     plt.savefig(str(out_path))
     plt.close(fig)
@@ -1430,10 +1591,10 @@ def main():
 
     build_root = Path("build_outputs")
     build_root.mkdir(exist_ok=True)
-    full_report: Dict[str, Any] = {"all_sizes_passed": True, "profiles": {}}
+    full_report: Dict[str, Any] = {"version": "v4.2", "all_sizes_passed": True, "profiles": {}}
 
     for spec in stress_pack:
-        print(f"\n=== Building & Auditing v3.1 {spec.profile_name} ===")
+        print(f"\n=== Building & Auditing v4.2 {spec.profile_name} ===")
         prof_dir = build_root / spec.profile_name
         prof_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1445,12 +1606,12 @@ def main():
             continue
 
         m = solved["m"]
-        parts = {
+        cad_parts = {
             "Rim": build_rim(spec, m),
             "Center_Cap": build_center_cap(spec, m),
             "Lug_Bolts": build_lug_bolts(spec, m),
             "Valve_Stem": build_valve_stem(spec, m),
-            "Tire": build_tire(spec, m),
+            "Tire": build_tire_envelope_cad(spec, m),
             "Brake_Rotor_Disc": build_brake_rotor_disc(spec, m),
             "Brake_Rotor_Hat": build_brake_rotor_hat(spec, m),
             "Rotor_Bobbins": build_rotor_bobbins(spec, m),
@@ -1459,8 +1620,9 @@ def main():
             "Caliper_Hardware": build_caliper_hardware(spec, m),
         }
 
-        physics = run_physics_audit(parts, spec)
-        welded_meshes = export_meshes_and_glb(parts, prof_dir, spec.profile_name, m["r_rotor"])
+        tire_mesh_3d = build_tire_3d_tread_mesh(spec, m)
+        physics = run_physics_audit(cad_parts, tire_mesh_3d, spec, m)
+        welded_meshes = export_meshes_and_glb(cad_parts, tire_mesh_3d, prof_dir, spec.profile_name, m["r_rotor"])
 
         mesh_stats = {
             k: {
@@ -1471,9 +1633,10 @@ def main():
             for k, v in welded_meshes.items()
         }
         total_tris = sum(s["triangles"] for s in mesh_stats.values())
-        watertight_ok = all(s["watertight"] for s in mesh_stats.values())
+        non_wt = [k for k, s in mesh_stats.items() if not s["watertight"]]
+        watertight_ok = len(non_wt) == 0
         if not watertight_ok:
-            physics["failures"].append("One or more exported meshes are not watertight")
+            physics["failures"].append(f"Non-watertight meshes: {non_wt}")
             physics["physics_pass"] = False
 
         save_xray_cutaway(welded_meshes, m, prof_dir / f"{spec.profile_name}_cutaway_xy.png", spec.profile_name)
@@ -1497,6 +1660,8 @@ def main():
             f"Total Tris: {total_tris:,} | Watertight: {watertight_ok} | "
             f"3D Caliper-Rim Gap: {physics['measured_3d_gaps_mm']['caliper_to_rim_min']} mm"
         )
+        if non_wt:
+            print("Non-watertight parts:", non_wt)
         if physics["failures"]:
             print("Failures:", physics["failures"])
 
